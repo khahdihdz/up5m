@@ -48,6 +48,16 @@ export async function onRequest(context) {
   if (!forwardHeaders.has('authorization') && env.STORAGE_TO_API_KEY) {
     forwardHeaders.set('authorization', `Bearer ${env.STORAGE_TO_API_KEY}`);
   }
+  // Some upstream WAF/bot-protection layers block server-to-server requests
+  // that lack a browser-like User-Agent/Accept, replying with an HTML
+  // challenge page (403) instead of reaching the real API. Set both so the
+  // request looks like a normal client call.
+  if (!forwardHeaders.has('user-agent')) {
+    forwardHeaders.set('user-agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36');
+  }
+  if (!forwardHeaders.has('accept')) {
+    forwardHeaders.set('accept', 'application/json');
+  }
 
   const init = {
     method: request.method,
