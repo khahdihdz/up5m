@@ -68,7 +68,15 @@ Cách khác: đặt token ở phía server thay vì trình duyệt — xem mục
 
 ## 4. Deploy
 
-### Cloudflare Pages (khuyến nghị — đã test flow này)
+⚠️ **Cập nhật quan trọng:** đã xác nhận storage.to chạy sau WAF/Bot-Fight-Mode của Cloudflare, và nó **chặn request server-to-server đến từ hạ tầng Cloudflare Workers/Pages Functions** (trả về trang HTML "Sorry, you have been blocked" thay vì JSON, dù đã set User-Agent giống trình duyệt — đây là chặn ở mức fingerprint mạng, không sửa được bằng code). Vì vậy **khuyến nghị deploy proxy trên Vercel** (file `api/[...path].js`, đã có sẵn trong repo) thay vì Cloudflare Pages Functions.
+
+### Vercel (khuyến nghị hiện tại — tránh bị storage.to WAF chặn)
+1. Push code (bao gồm cả thư mục `api/`) lên GitHub repo.
+2. Vercel Dashboard → Add New → Project → chọn repo → Deploy (không cần cấu hình gì, Vercel tự nhận `api/[...path].js` làm serverless function).
+3. `CONFIG.API_BASE_URL` trong `app.js` vẫn để `/api` — không cần đổi gì cả.
+4. (Tuỳ chọn) Settings → Environment Variables → thêm `STORAGE_TO_API_KEY`.
+
+### Cloudflare Pages (không dùng được cho proxy này — giữ lại để tham khảo)
 1. Push code (bao gồm cả thư mục `functions/`) lên GitHub repo.
 2. Cloudflare Dashboard → Workers & Pages → Create → Pages → Connect repo.
 3. Build command: để trống. Build output directory: `/` (thư mục gốc). Cloudflare tự nhận diện `functions/` và deploy như Pages Functions — không cần cấu hình gì thêm.
