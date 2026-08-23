@@ -32,7 +32,7 @@
 
 const UPSTREAM_BASE = 'https://storage.to/api';
 
-export default async function handler(req, res) {
+module.exports = async function handler(req, res) {
   const pathParts = Array.isArray(req.query.path) ? req.query.path : [req.query.path].filter(Boolean);
   const path = pathParts.join('/');
 
