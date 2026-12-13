@@ -4,7 +4,7 @@
 # Pixeldrain: PUT https://pixeldrain.com/api/file/{name} (bắt buộc API key)
 
 APP_NAME="upfile"
-APP_VERSION="1.2.0"
+APP_VERSION="1.2.1"
 
 set -u
 umask 077
@@ -157,8 +157,8 @@ json_string() {
     printf '%s' "$value"
 }
 
-json_success_true() {
-    grep -Eq '"success"[[:space:]]*:[[:space:]]*true' "$1"
+json_success_false() {
+    grep -Eq '"success"[[:space:]]*:[[:space:]]*false' "$1"
 }
 
 sanitize_field() {
@@ -674,7 +674,9 @@ upload_pixeldrain() {
     fi
 
     id=$(json_string "$resp" id)
-    if { [ "$http_code" != "200" ] && [ "$http_code" != "201" ]; } || ! json_success_true "$resp" || [ -z "$id" ]; then
+    # Pixeldrain tra metadata file (co id) khi thanh cong, khong co truong success.
+    # Chi coi la loi khi HTTP khong phai 200/201, success=false ro rang, hoac thieu id.
+    if { [ "$http_code" != "200" ] && [ "$http_code" != "201" ]; } || json_success_false "$resp" || [ -z "$id" ]; then
         value=$(json_string "$resp" value)
         message=$(json_string "$resp" message)
         err "Pixeldrain trả lỗi: HTTP $http_code ${value:+($value)}"

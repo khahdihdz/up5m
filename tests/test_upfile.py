@@ -30,7 +30,7 @@ case "$url" in
       printf '%s' '{{"success":false,"value":"authentication_failed","message":"bad key"}}' > "$out"
       printf '401'
     else
-      printf '%s' '{{"success":true,"id":"XyZ789"}}' > "$out"
+      printf '%s' '{{"id":"XyZ789","name":"x.apk","size":9,"can_download":true}}' > "$out"
       printf '201'
     fi ;;
   *) printf '404' ;;
@@ -140,7 +140,7 @@ class H(BaseHTTPRequestHandler):
         body=self.rfile.read(int(self.headers['Content-Length']))
         seen['put_path']=self.path; seen['put_body']=body
         seen['put_auth']=self.headers.get('Authorization')
-        data=b'{"success":true,"id":"Local123"}'
+        data=b'{"id":"Local123","name":"a.txt","size":12,"can_download":true}'
         self.send_response(201); self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
 srv=HTTPServer(('127.0.0.1',0),H); port=srv.server_address[1]
@@ -170,7 +170,7 @@ class U(BaseHTTPRequestHandler):
         if self.path.startswith('/VERSION'):
             data=(U.version+'\n').encode()
         elif self.path.startswith('/upfile.sh'):
-            data=script.read_bytes().replace(b'APP_VERSION="1.2.0"', f'APP_VERSION="{U.version}"'.encode())
+            import re as _re; data=_re.sub(rb'APP_VERSION="[^"]+"', f'APP_VERSION="{U.version}"'.encode(), script.read_bytes(), count=1)
         else:
             self.send_response(404); self.end_headers(); return
         self.send_response(200); self.send_header('Content-Length',str(len(data)))
@@ -185,7 +185,7 @@ assert r.returncode==0 and '9.9.9' in r.stdout and 'Có bản mới' in r.stdout
 r=subprocess.run(['bash',str(copy1),'update'],text=True,capture_output=True,env=env4,timeout=30)
 print(r.stdout); print(r.stderr)
 assert r.returncode==0 and 'APP_VERSION="9.9.9"' in copy1.read_text()
-assert (tmp/'cache/upfile-1.2.0.bak').exists()
+assert list((tmp/'cache').glob('upfile-*.bak')), 'backup missing'
 # Menu update flow: 8 -> y -> exec new menu -> 0 exits
 U.version='9.9.10'
 copy2=tmp/'upfile-copy2'; shutil.copy(script,copy2)
