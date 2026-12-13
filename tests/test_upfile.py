@@ -136,4 +136,42 @@ assert seen['put_body']==b'raw-body-123'
 assert seen['put_auth']=='Bearer fake-pixel-key-999'
 srv.shutdown()
 print('Real curl local server OK')
+# Self-update against a local server serving VERSION + a newer script
+import shutil
+class U(BaseHTTPRequestHandler):
+    version='9.9.9'
+    def log_message(self,*a): pass
+    def do_GET(self):
+        if self.path.startswith('/VERSION'):
+            data=(U.version+'\n').encode()
+        elif self.path.startswith('/upfile.sh'):
+            data=script.read_bytes().replace(b'APP_VERSION="1.1.0"', f'APP_VERSION="{U.version}"'.encode())
+        else:
+            self.send_response(404); self.end_headers(); return
+        self.send_response(200); self.send_header('Content-Length',str(len(data)))
+        self.end_headers(); self.wfile.write(data)
+srv2=HTTPServer(('127.0.0.1',0),U); port2=srv2.server_address[1]
+threading.Thread(target=srv2.serve_forever,daemon=True).start()
+env4=dict(env); env4['PATH']=os.environ['PATH']
+env4['UPFILE_UPDATE_BASE']=f'http://127.0.0.1:{port2}'
+copy1=tmp/'upfile-copy'; shutil.copy(script,copy1)
+r=subprocess.run(['bash',str(copy1),'check-update'],text=True,capture_output=True,env=env4,timeout=30)
+assert r.returncode==0 and '9.9.9' in r.stdout and 'Có bản mới' in r.stdout, r.stdout+r.stderr
+r=subprocess.run(['bash',str(copy1),'update'],text=True,capture_output=True,env=env4,timeout=30)
+print(r.stdout); print(r.stderr)
+assert r.returncode==0 and 'APP_VERSION="9.9.9"' in copy1.read_text()
+assert (tmp/'cache/upfile-1.1.0.bak').exists()
+# Menu update flow: 8 -> y -> exec new menu -> 0 exits
+U.version='9.9.10'
+copy2=tmp/'upfile-copy2'; shutil.copy(script,copy2)
+r=subprocess.run(['bash',str(copy2)],input='8\ny\n0\n',text=True,capture_output=True,env=env4,timeout=30)
+print(r.stdout[-600:])
+assert r.returncode==0 and 'APP_VERSION="9.9.10"' in copy2.read_text()
+assert 'UPFILE' in r.stdout or '_   _ ____' in r.stdout  # logo shown
+# No downgrade
+U.version='0.0.1'
+r=subprocess.run(['bash',str(copy2),'update'],text=True,capture_output=True,env=env4,timeout=30)
+assert 'không hạ cấp' in (r.stdout+r.stderr) and 'APP_VERSION="9.9.10"' in copy2.read_text()
+srv2.shutdown()
+print('Self-update OK')
 print('ALL TESTS PASSED, tmp=',tmp)

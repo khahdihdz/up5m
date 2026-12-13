@@ -4,7 +4,7 @@
 # Pixeldrain: PUT https://pixeldrain.com/api/file/{name} (bắt buộc API key)
 
 APP_NAME="upfile"
-APP_VERSION="1.0.0"
+APP_VERSION="1.1.0"
 
 set -u
 umask 077
@@ -19,6 +19,8 @@ HISTORY_FILE="$DATA_DIR/history.tsv"
 GOFILE_UPLOAD_URL="${UPFILE_GOFILE_URL:-https://upload.gofile.io/uploadfile}"
 PIXELDRAIN_BASE_URL="${UPFILE_PIXELDRAIN_BASE:-https://pixeldrain.com}"
 PIXELDRAIN_KEY_PAGE="https://pixeldra.in/user/api_keys"
+# Nguon cap nhat truc tiep tu repo GitHub cua script.
+UPDATE_RAW_BASE="${UPFILE_UPDATE_BASE:-https://raw.githubusercontent.com/khahdihdz/up5m/main}"
 
 PIXELDRAIN_API_KEY="${PIXELDRAIN_API_KEY:-}"
 GOFILE_TOKEN="${GOFILE_TOKEN:-}"
@@ -702,7 +704,7 @@ show_history() {
     if [ "$ans" = "xoa" ]; then
         : > "$HISTORY_FILE"
         chmod 600 -- "$HISTORY_FILE" 2>/dev/null || true
-        ok "Đã xóa lich su tren may (file tren server khong bi xoa)."
+        ok "Đã xóa lịch sử trên máy (file trên server không bị xóa)."
     fi
 }
 
@@ -713,7 +715,7 @@ ${C_BOLD}Hướng dẫn nhanh${C_RESET}
 1. Cấp quyền bộ nhớ cho Termux (chạy một lần):
      termux-setup-storage
    Sau đó file Download nằm ở: ~/storage/downloads/
-2. Pixeldrain bắt buộc API key (khong upload an danh duoc):
+2. Pixeldrain bắt buộc API key (không upload ẩn danh được):
      $PIXELDRAIN_KEY_PAGE
    Vào menu Cài đặt để nhập key, key chỉ lưu trên máy anh.
 3. Gofile không cần tài khoản: upload guest sẽ tạo thư mục công khai.
@@ -725,7 +727,10 @@ ${C_BOLD}Hướng dẫn nhanh${C_RESET}
    Nhiều file Gofile trong một lệnh sẽ chung một thư mục, một link.
 5. Giới hạn dung lượng theo gói tài khoản của từng dịch vụ.
    Script không tự upload lại khi lỗi mạng để tránh trùng file.
-6. Config: $CONFIG_FILE (chmod 600)
+6. Cập nhật script: menu mục 8, hoặc chạy upfile update.
+   Script tự tải bản mới từ GitHub, kiểm tra phiên bản và cú pháp,
+   giữ bản cũ dự phòng trong ~/.cache/upfile/ rồi mở lại menu mới.
+7. Config: $CONFIG_FILE (chmod 600)
    Lịch sử: $HISTORY_FILE
 EOF
 }
@@ -803,17 +808,227 @@ menu_upload() {
         info "${C_BOLD}Link để copy:${C_RESET}"
         local l
         for l in "${links[@]}"; do printf '%s\n' "$l"; done
-        # Copy link cuoi cung neu co Termux:API.
+        # Copy link cuối cùng nếu có Termux:API.
         copy_link "${links[$((${#links[@]} - 1))]}" || true
     fi
     return $rc
+}
+
+show_logo() {
+    printf '%s%s' "$C_CYAN" "$C_BOLD"
+    cat <<'LOGO'
+   _   _ ____  _____ ___ _     _____
+  | | | |  _ \|  ___|_ _| |   | ____|
+  | | | | |_) | |_   | || |   |  _|
+  | |_| |  __/|  _|  | || |___| |___
+   \___/|_|   |_|   |___|_____|_____|
+LOGO
+    printf '%s' "$C_RESET"
+    info "      ^  Upload Gofile • Pixeldrain  v$APP_VERSION"
+    info "         github.com/khahdihdz/up5m"
+}
+
+# ---------- Kiem tra va cap nhat truc tiep ----------
+# Tra 0 neu $1 > $2 theo tung thanh phan so (x.y.z).
+version_gt() {
+    local a1 a2 a3 b1 b2 b3
+    IFS=. read -r a1 a2 a3 <<EOF
+$1
+EOF
+    IFS=. read -r b1 b2 b3 <<EOF
+$2
+EOF
+    a1=${a1:-0}; a2=${a2:-0}; a3=${a3:-0}
+    b1=${b1:-0}; b2=${b2:-0}; b3=${b3:-0}
+    a1=${a1%%[!0-9]*}; a2=${a2%%[!0-9]*}; a3=${a3%%[!0-9]*}
+    b1=${b1%%[!0-9]*}; b2=${b2%%[!0-9]*}; b3=${b3%%[!0-9]*}
+    [ "${a1:-0}" -ne "${b1:-0}" ] && { [ "${a1:-0}" -gt "${b1:-0}" ]; return; }
+    [ "${a2:-0}" -ne "${b2:-0}" ] && { [ "${a2:-0}" -gt "${b2:-0}" ]; return; }
+    [ "${a3:-0}" -gt "${b3:-0}" ]
+}
+
+valid_version() {
+    case "$1" in
+        [0-9]*.[0-9]*.[0-9]*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# In phien ban moi nhat tren GitHub. Cache-bust de tranh ban cu tren raw CDN.
+fetch_latest_version() {
+    local v
+    v=$(curl -fsSL --connect-timeout 15 -H 'Cache-Control: no-cache' \
+        "$UPDATE_RAW_BASE/VERSION?ts=$(date +%s)" 2>/dev/null | tr -d ' \t\r\n')
+    if valid_version "$v"; then
+        printf '%s' "$v"
+        return 0
+    fi
+    # Fallback: doc APP_VERSION ngay trong script tren GitHub.
+    v=$(curl -fsSL --connect-timeout 15 -H 'Cache-Control: no-cache' \
+        "$UPDATE_RAW_BASE/upfile.sh?ts=$(date +%s)" 2>/dev/null \
+        | sed -n 's/^APP_VERSION="\([^"]*\)".*/\1/p' | head -n 1)
+    if valid_version "$v"; then
+        printf '%s' "$v"
+        return 0
+    fi
+    return 1
+}
+
+script_self_path() {
+    local p="$0"
+    case "$p" in
+        */*) ;;
+        *) p=$(command -v -- "$p" 2>/dev/null || printf '%s' "$p") ;;
+    esac
+    if command -v readlink >/dev/null 2>&1; then
+        readlink -f -- "$p" 2>/dev/null || printf '%s' "$p"
+    else
+        printf '%s' "$p"
+    fi
+}
+
+# Tai ban moi va thay the chinh file script dang chay.
+# Tham so: phien ban dich. Khong bao gio ha cap.
+do_self_update() {
+    local latest="$1" dest dest_dir tmp_src tmp_dest got attempt backup
+    check_curl || return 1
+    ensure_dirs || return 1
+    dest=$(script_self_path)
+    dest_dir=$(dirname -- "$dest")
+    if [ ! -w "$dest_dir" ]; then
+        err "Không ghi được vào thư mục chứa script: $dest_dir"
+        info "Anh cập nhật bằng lệnh: curl -fsSL $UPDATE_RAW_BASE/install.sh | bash"
+        return 1
+    fi
+    tmp_src=$(mktemp "$CACHE_DIR/.upfile-new.XXXXXX") || return 1
+    TMP_FILES+=("$tmp_src")
+
+    attempt=1
+    while [ "$attempt" -le 3 ]; do
+        info "Đang tải upfile v$latest từ GitHub (lần $attempt/3)..."
+        if curl -fsSL --connect-timeout 15 -H 'Cache-Control: no-cache' \
+            "$UPDATE_RAW_BASE/upfile.sh?ts=$(date +%s)-$attempt" -o "$tmp_src"; then
+            got=$(sed -n 's/^APP_VERSION="\([^"]*\)".*/\1/p' "$tmp_src" | head -n 1)
+            if [ "$got" = "$latest" ] && bash -n "$tmp_src" 2>/dev/null; then
+                break
+            fi
+            warn "Bản tải về chưa khớp v$latest (thấy: ${got:-không rõ}), có thể raw CDN còn giữ bản cũ."
+        else
+            warn "Tải bản mới thất bại ở lần $attempt."
+        fi
+        attempt=$((attempt + 1))
+        [ "$attempt" -le 3 ] && sleep 2
+    done
+    if [ "$attempt" -gt 3 ]; then
+        err "Chưa cập nhật được, script hiện tại giữ nguyên v$APP_VERSION."
+        info "Đợi ít phút rồi thử lại, hoặc cài lại bằng: curl -fsSL $UPDATE_RAW_BASE/install.sh | bash"
+        return 1
+    fi
+
+    backup="$CACHE_DIR/upfile-$APP_VERSION.bak"
+    cp -f -- "$dest" "$backup" 2>/dev/null && chmod 600 -- "$backup" 2>/dev/null
+    tmp_dest=$(mktemp "$dest_dir/.upfile-update.XXXXXX") || return 1
+    TMP_FILES+=("$tmp_dest")
+    if ! cp -f -- "$tmp_src" "$tmp_dest" || ! chmod +x -- "$tmp_dest" || ! mv -f -- "$tmp_dest" "$dest"; then
+        err "Thay thế script thất bại, bản cũ vẫn còn nguyên."
+        return 1
+    fi
+    hash -r 2>/dev/null || true
+    got=$(sed -n 's/^APP_VERSION="\([^"]*\)".*/\1/p' "$dest" | head -n 1)
+    if [ "$got" != "$latest" ]; then
+        err "Cập nhật xong nhưng kiểm tra lại thấy v${got:-không rõ}, không phải v$latest."
+        return 1
+    fi
+    ok "Đã cập nhật upfile v$APP_VERSION -> v$latest."
+    info "Bản cũ dự phòng tại: $backup"
+    UPDATED_TO=$latest
+    return 0
+}
+
+# Menu 8: kiem tra, hoi, cap nhat va mo lai menu ban moi.
+update_menu() {
+    check_curl || return 1
+    info ""
+    info "${C_BOLD}Kiểm tra cập nhật${C_RESET}"
+    info "Bản hiện tại: v$APP_VERSION"
+    info "Đang hỏi GitHub (khahdihdz/up5m)..."
+    local latest ans
+    latest=$(fetch_latest_version) || {
+        err "Không lấy được thông tin phiên bản từ GitHub, kiểm tra mạng rồi thử lại."
+        return 1
+    }
+    info "Bản mới nhất: v$latest"
+    if version_gt "$latest" "$APP_VERSION"; then
+        printf 'Có bản mới. Cập nhật trực tiếp ngay? [y/N]: '
+        read -r ans || return 1
+        case "$ans" in
+            y|Y|yes|YES)
+                if do_self_update "$latest"; then
+                    info "Đang mở lại menu bản v$latest..."
+                    exec bash "$(script_self_path)"
+                fi
+                return 1
+                ;;
+            *) info "Đã hủy cập nhật."; return 0 ;;
+        esac
+    elif [ "$latest" = "$APP_VERSION" ]; then
+        ok "Anh đang dùng bản mới nhất."
+        printf 'Cài lại bản này để sửa file hỏng (nếu có)? [y/N]: '
+        read -r ans || return 0
+        case "$ans" in
+            y|Y|yes|YES)
+                if do_self_update "$latest"; then
+                    info "Đang mở lại menu..."
+                    exec bash "$(script_self_path)"
+                fi
+                return 1
+                ;;
+            *) return 0 ;;
+        esac
+    else
+        warn "Bản trên GitHub (v$latest) cũ hơn bản đang chạy (v$APP_VERSION), script không hạ cấp."
+        return 0
+    fi
+}
+
+# CLI: upfile check-update | upfile update [--force]
+cli_update() {
+    local mode="$1" force="${2:-}" latest
+    check_curl || return 1
+    latest=$(fetch_latest_version) || {
+        err "Không lấy được thông tin phiên bản từ GitHub, kiểm tra mạng rồi thử lại."
+        return 1
+    }
+    info "Bản hiện tại: v$APP_VERSION"
+    info "Bản mới nhất: v$latest"
+    if [ "$mode" = "check" ]; then
+        if version_gt "$latest" "$APP_VERSION"; then
+            info "Có bản mới, chạy 'upfile update' hoặc vào menu mục 8 để cập nhật."
+        elif [ "$latest" = "$APP_VERSION" ]; then
+            ok "Anh đang dùng bản mới nhất."
+        else
+            warn "Bản trên GitHub cũ hơn bản đang chạy, script không hạ cấp."
+        fi
+        return 0
+    fi
+    if version_gt "$latest" "$APP_VERSION" || [ "$force" = "--force" ]; then
+        do_self_update "$latest" || return 1
+        info "Chạy lại lệnh upfile để dùng bản v$latest."
+        return 0
+    fi
+    if [ "$latest" = "$APP_VERSION" ]; then
+        ok "Anh đang dùng bản mới nhất. Muốn cài lại thì chạy: upfile update --force"
+        return 0
+    fi
+    warn "Bản trên GitHub cũ hơn bản đang chạy, script không hạ cấp."
+    return 0
 }
 
 main_menu() {
     local choice
     while true; do
         if [ -t 1 ]; then printf '\033[H\033[2J'; fi
-        info "${C_BOLD}=== UPFILE $APP_VERSION - Upload Gofile / Pixeldrain ===${C_RESET}"
+        show_logo
         if [ -n "$PIXELDRAIN_API_KEY" ]; then
             info "Pixeldrain: đã có API key | Gofile: $([ -n "$GOFILE_TOKEN" ] && echo 'đã có token' || echo 'guest')"
         else
@@ -827,6 +1042,7 @@ main_menu() {
         info " 5) Cài đặt API key / token"
         info " 6) Kiểm tra cấu hình và kết nối"
         info " 7) Hướng dẫn"
+        info " 8) Kiểm tra cập nhật"
         info " 0) Thoát"
         printf 'Chọn: '
         read -r choice || return 0
@@ -838,6 +1054,7 @@ main_menu() {
             5) settings_menu ;;
             6) show_status; check_connection; pause_menu ;;
             7) show_help_text; pause_menu ;;
+            8) update_menu; pause_menu ;;
             0) info "Tạm biệt anh."; return 0 ;;
             *) warn "Lựa chọn không hợp lệ."; pause_menu ;;
         esac
@@ -846,7 +1063,7 @@ main_menu() {
 
 usage() {
     cat <<EOF
-$APP_NAME $APP_VERSION - Upload file lên Gofile va Pixeldrain qua API (Termux)
+$APP_NAME $APP_VERSION - Upload file lên Gofile và Pixeldrain qua API (Termux)
 
 Dùng:
   $APP_NAME                         Mở menu
@@ -855,6 +1072,8 @@ Dùng:
   $APP_NAME both FILE...            Upload lên cả hai
   $APP_NAME history                 Xem lịch sử link
   $APP_NAME status                  Xem trạng thái cấu hình
+  $APP_NAME check-update            Kiểm tra bản mới trên GitHub
+  $APP_NAME update [--force]        Cập nhật trực tiếp lên bản mới nhất
   $APP_NAME --help | --version
 
 Config:  $CONFIG_FILE
@@ -898,6 +1117,12 @@ main() {
             ;;
         status)
             show_status
+            ;;
+        check-update)
+            cli_update check
+            ;;
+        update|--update)
+            cli_update update "${2:-}"
             ;;
         --help|-h|help)
             usage

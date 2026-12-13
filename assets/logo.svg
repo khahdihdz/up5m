@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="200" viewBox="0 0 640 200" role="img" aria-label="upfile - Upload Gofile and Pixeldrain">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0ea5e9"/>
+      <stop offset="1" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="200" rx="28" fill="url(#bg)"/>
+  <!-- Cloud -->
+  <path d="M70 132 a34 34 0 0 1 6-67 a46 46 0 0 1 86-12 a36 36 0 0 1 28 79 z" fill="#ffffff" opacity="0.95"/>
+  <!-- Upload arrow -->
+  <path d="M130 128 V76 M104 100 l26-26 26 26" fill="none" stroke="#2563eb" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="228" y="98" font-family="Segoe UI, Arial, sans-serif" font-size="64" font-weight="800" fill="#ffffff" letter-spacing="2">UPFILE</text>
+  <text x="232" y="140" font-family="Segoe UI, Arial, sans-serif" font-size="26" font-weight="600" fill="#dbeafe">Gofile &#8226; Pixeldrain &#8226; Termux</text>
+</svg>

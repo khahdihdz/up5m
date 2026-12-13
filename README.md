@@ -1,5 +1,7 @@
 # upfile — Menu Termux upload Gofile & Pixeldrain
 
+![upfile logo](assets/logo.svg)
+
 Script menu tiếng Việt cho Termux, upload file qua API chính thức:
 
 - **Gofile**: `POST https://upload.gofile.io/uploadfile` — upload guest được, không cần tài khoản; có token riêng thì nhập trong Cài đặt để file vào tài khoản của anh. Nhiều file trong một lệnh sẽ chung một thư mục, một link.
@@ -45,6 +47,7 @@ chmod +x upfile.sh
 5. Cài đặt API key / token
 6. Kiểm tra cấu hình và kết nối
 7. Hướng dẫn
+8. Kiểm tra cập nhật
 0. Thoát
 
 Khi chọn file: nhập đường dẫn (Tab để gợi ý tên), hoặc gõ `c` để chọn trong 20 file gần nhất ở thư mục Download/home. Ví dụ đường dẫn: `~/storage/downloads/app.apk`.
@@ -57,8 +60,18 @@ upfile pixeldrain file1.zip file2.apk
 upfile both ~/storage/downloads/app.apk
 upfile history
 upfile status
+upfile check-update
+upfile update
 upfile --help
 ```
+
+## Cập nhật
+
+Vào menu mục **8) Kiểm tra cập nhật**, hoặc chạy `upfile update`. Script tự hỏi
+phiên bản mới nhất trên GitHub (`VERSION`), tải bản mới, kiểm tra đúng phiên bản
+và cú pháp, giữ bản cũ dự phòng trong `~/.cache/upfile/` rồi thay thế chính nó và
+mở lại menu mới. Script không hạ cấp; muốn cài lại cùng phiên bản thì
+`upfile update --force`.
 
 ## Dữ liệu trên máy
 
