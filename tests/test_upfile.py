@@ -165,11 +165,18 @@ hist=(tmp/'data/history.tsv').read_text()
 assert 'pixeldrain-dl' in hist and 'gofile-dl' in hist and 'direct-dl' in hist, hist
 print('Download direct OK')
 
-# Menu download (item 9): default dir = ~/storage/downloads, collision renamed
+# CLI download without -d: default = ~/storage/downloads/UpfileTermux (auto-created)
+r=run(['download','https://example.com/files/default-dir.txt'])
+print(r.stdout); print(r.stderr)
+assert r.returncode==0
+assert (home/'storage/downloads/UpfileTermux/default-dir.txt').read_bytes()==b'direct-download!'
+print('Download default dir OK')
+
+# Menu download (item 9): Enter = Download/UpfileTermux
 r=run([], inp='9\nhttps://pixeldrain.com/u/XyZ789\n\n\n0\n')
 print(r.stdout[-1000:])
 assert r.returncode==0 and 'Tải xong' in r.stdout
-assert (home/'storage/downloads'/'pixel file.apk').read_bytes()==b'pixel-downloaded!'
+assert (home/'storage/downloads/UpfileTermux'/'pixel file.apk').read_bytes()==b'pixel-downloaded!'
 print('Menu download OK')
 
 # Pixeldrain auth error

@@ -4,7 +4,7 @@
 # Pixeldrain: PUT https://pixeldrain.com/api/file/{name} (bắt buộc API key)
 
 APP_NAME="upfile"
-APP_VERSION="1.3.0"
+APP_VERSION="1.3.1"
 
 set -u
 umask 077
@@ -772,13 +772,14 @@ unique_dest_path() {
     printf '%s' "$dir/$base ($n)$ext"
 }
 
+# Thu muc luu mac dinh: UpfileTermux trong Downloads (tu tao khi tai).
 default_download_dir() {
     local d
     for d in "$HOME/storage/downloads" "$HOME/storage/shared/Download" \
-             "/sdcard/Download" "$HOME/Downloads" "$HOME"; do
-        [ -d "$d" ] && { printf '%s' "$d"; return 0; }
+             "/sdcard/Download" "$HOME/Downloads"; do
+        [ -d "$d" ] && { printf '%s/UpfileTermux' "$d"; return 0; }
     done
-    printf '%s' "$HOME"
+    printf '%s/UpfileTermux' "$HOME"
 }
 
 # Chon thu muc luu bang so. Dat DL_DIR. Enter = mac dinh.
@@ -786,14 +787,15 @@ choose_download_dir() {
     local -a folders=() labels=()
     local d canon
     declare -A seen_dir=()
-    for d in "$HOME/storage/downloads" "/sdcard/Download" \
+    for d in "$(default_download_dir)" "$HOME/storage/downloads" "/sdcard/Download" \
              "$HOME/storage/shared" "$HOME" "$PWD"; do
-        [ -d "$d" ] || continue
+        [ -d "$d" ] || [ "$d" = "$(default_download_dir)" ] || continue
         canon=$(readlink -f -- "$d" 2>/dev/null || printf '%s' "$d")
         [ -n "${seen_dir[$canon]:-}" ] && continue
         seen_dir[$canon]=1
         folders+=("$d")
         case "$d" in
+            */UpfileTermux)            labels+=("Mặc định: Download/UpfileTermux ($d)") ;;
             "$HOME/storage/downloads") labels+=("Download (~/storage/downloads)") ;;
             "/sdcard/Download")        labels+=("Download (/sdcard/Download)") ;;
             "$HOME/storage/shared")    labels+=("Bộ nhớ trong (~/storage/shared)") ;;
@@ -1442,7 +1444,7 @@ ${C_BOLD}Hướng dẫn nhanh${C_RESET}
    Script không tự upload lại khi lỗi mạng để tránh trùng file.
 7. Tải file về: menu mục 9, hoặc upfile download LINK
    (dán link pixeldrain.com/u/..., gofile.io/d/... hoặc link trực tiếp;
-   thêm -d THU_MUC để chọn nơi lưu, mặc định là Download).
+   thêm -d THU_MUC để chọn nơi lưu, mặc định là Download/UpfileTermux).
    File tải dở để lại đuôi .part, chạy lại đúng link đó sẽ tải tiếp.
    Riêng link thư mục Gofile cần Node.js: pkg install nodejs -y
 8. Cập nhật script: menu mục 8, hoặc chạy upfile update.
@@ -1796,7 +1798,7 @@ Dùng:
   $APP_NAME pixeldrain FILE...      Upload lên Pixeldrain (cần API key)
   $APP_NAME both FILE...            Upload lên cả hai
   $APP_NAME download LINK...        Tải file về (link Pixeldrain/Gofile/trực tiếp)
-  $APP_NAME download -d DIR LINK    Tải vào thư mục DIR (mặc định: Download)
+  $APP_NAME download -d DIR LINK    Tải vào thư mục DIR (mặc định: Download/UpfileTermux)
   $APP_NAME history                 Xem lịch sử link
   $APP_NAME status                  Xem trạng thái cấu hình
   $APP_NAME check-update            Kiểm tra bản mới trên GitHub

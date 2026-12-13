@@ -80,7 +80,7 @@ upfile --help
 
 ## Tải file về (Download)
 
-Vào menu mục **9**, dán link rồi chọn thư mục lưu bằng số (Enter = Download),
+Vào menu mục **9**, dán link rồi chọn thư mục lưu bằng số (Enter = thư mục mặc định `Download/UpfileTermux`, script tự tạo),
 hoặc dùng dòng lệnh `upfile download [-d THU_MUC] LINK...`. Hỗ trợ:
 
 - **Pixeldrain**: link `pixeldrain.com/u/...` hoặc `pixeldrain.com/api/file/...`.
