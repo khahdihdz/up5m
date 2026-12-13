@@ -50,7 +50,16 @@ chmod +x upfile.sh
 8. Kiểm tra cập nhật
 0. Thoát
 
-Khi chọn file: nhập đường dẫn (Tab để gợi ý tên), hoặc gõ `c` để chọn trong 20 file gần nhất ở thư mục Download/home. Ví dụ đường dẫn: `~/storage/downloads/app.apk`.
+Khi chọn file, script hỏi cách lấy file:
+
+1. **Quét thư mục rồi chọn bằng số** — chọn thư mục bằng số (Download, bộ nhớ
+   trong, home, thư mục hiện tại hoặc tự nhập đường dẫn), chọn quét riêng thư
+   mục đó hay cả thư mục con, lọc đuôi file nếu muốn (vd `apk zip`), rồi gõ số
+   thứ tự của file. Chọn nhiều file cùng lúc bằng dấu phẩy (vd `1,3,5`), danh
+   sách dài thì gõ `n`/`p` để chuyển trang (20 file/trang, mới nhất trước, hiện
+   dung lượng và ngày sửa). Nhiều file lên Gofile sẽ chung một thư mục, một link.
+2. **File gần đây trong Download** — danh sách file mới nhất, cũng chọn bằng số.
+3. **Nhập đường dẫn file thủ công** — ví dụ `~/storage/downloads/app.apk`.
 
 ## Dòng lệnh
 

@@ -85,6 +85,31 @@ print(r.stdout[-800:])
 assert 'https://gofile.io/d/AbC12345' in r.stdout
 print('Picker OK')
 
+# Scan-folder picker: recursive + extension filter + multi-select by number
+import os as _os, time as _time
+sub = home/'storage/downloads/sub'; sub.mkdir(exist_ok=True)
+inner = sub/'inner.apk'; inner.write_bytes(b'inner apk')
+now = _time.time()
+_os.utime(inner,(now,now)); _os.utime(f1,(now-100,now-100)); _os.utime(f2,(now-200,now-200))
+hist_before = len((tmp/'data/history.tsv').read_text().strip().splitlines())
+r=run([], inp='1\n1\n1\n2\napk\n1,2\n\n\n0\n')
+print(r.stdout[-1200:])
+assert r.returncode==0 and 'inner.apk' in r.stdout and 'bài test #1.apk' in r.stdout
+assert 'Kết quả quét' in r.stdout
+hist_after = len((tmp/'data/history.tsv').read_text().strip().splitlines())
+assert hist_after == hist_before + 2, (hist_before,hist_after)
+print('Scan folder multi-select OK')
+
+# Pagination: 25 txt files, page 2, pick number 21 (f05, newest first)
+many = home/'storage/downloads/many'; many.mkdir(exist_ok=True)
+for i in range(1,26):
+    fp = many/f'f{i:02d}.txt'; fp.write_bytes(b'x')
+    _os.utime(fp,(now-1000+i,now-1000+i))
+r=run([], inp='1\n1\n1\n2\ntxt\nn\n21\n\n\n0\n')
+print(r.stdout[-800:])
+assert r.returncode==0 and 'f05.txt' in r.stdout and 'trang 2/2' in r.stdout
+print('Scan pagination OK')
+
 # Pixeldrain auth error
 r=run(['pixeldrain', str(f1)], extra_env={'MOCK_FAIL':'pixeldrain'})
 assert r.returncode==1 and 'authentication_failed' in r.stderr
@@ -145,7 +170,7 @@ class U(BaseHTTPRequestHandler):
         if self.path.startswith('/VERSION'):
             data=(U.version+'\n').encode()
         elif self.path.startswith('/upfile.sh'):
-            data=script.read_bytes().replace(b'APP_VERSION="1.1.0"', f'APP_VERSION="{U.version}"'.encode())
+            data=script.read_bytes().replace(b'APP_VERSION="1.2.0"', f'APP_VERSION="{U.version}"'.encode())
         else:
             self.send_response(404); self.end_headers(); return
         self.send_response(200); self.send_header('Content-Length',str(len(data)))
@@ -160,7 +185,7 @@ assert r.returncode==0 and '9.9.9' in r.stdout and 'Có bản mới' in r.stdout
 r=subprocess.run(['bash',str(copy1),'update'],text=True,capture_output=True,env=env4,timeout=30)
 print(r.stdout); print(r.stderr)
 assert r.returncode==0 and 'APP_VERSION="9.9.9"' in copy1.read_text()
-assert (tmp/'cache/upfile-1.1.0.bak').exists()
+assert (tmp/'cache/upfile-1.2.0.bak').exists()
 # Menu update flow: 8 -> y -> exec new menu -> 0 exits
 U.version='9.9.10'
 copy2=tmp/'upfile-copy2'; shutil.copy(script,copy2)

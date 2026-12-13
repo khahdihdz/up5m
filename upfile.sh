@@ -4,7 +4,7 @@
 # Pixeldrain: PUT https://pixeldrain.com/api/file/{name} (bắt buộc API key)
 
 APP_NAME="upfile"
-APP_VERSION="1.1.0"
+APP_VERSION="1.2.0"
 
 set -u
 umask 077
@@ -267,107 +267,282 @@ validate_file() {
     return 0
 }
 
-pick_recent_file() {
-    local dirs=() d
-    for d in "$HOME/storage/downloads" "$HOME/storage/shared/Download" \
-             "/sdcard/Download" "$HOME/Downloads"; do
-        [ -d "$d" ] && dirs+=("$d")
-    done
-
-    local listing
-    listing=$(mktemp "$CACHE_DIR/.listing.XXXXXX") || return 1
-    TMP_FILES+=("$listing")
-
-    local f canon
-    declare -A seen=()
-    for d in "${dirs[@]:-}"; do
-        [ -n "$d" ] || continue
+# Quet file vao listing (mtime<TAB>duong dan), khu trung theo duong dan that.
+# Tham so: listing, maxdepth, loc duoi file (vd "apk zip", rong = tat ca), cac thu muc...
+# Can bien lien ket `seen` da khai bao o ham goi.
+collect_files() {
+    local listing="$1" depth="$2" exts="$3"; shift 3
+    local d f canon ext
+    local -a find_args=()
+    for d in "$@"; do
+        [ -d "$d" ] || continue
+        find_args=(-L "$d" -maxdepth "$depth" -type f ! -name '.*')
+        if [ -n "$exts" ]; then
+            find_args+=('(')
+            local first=1
+            for ext in $exts; do
+                [ "$first" -eq 1 ] || find_args+=(-o)
+                first=0
+                find_args+=(-iname "*.$ext")
+            done
+            find_args+=(')')
+        fi
         while IFS= read -r f; do
             [ -f "$f" ] || continue
             canon=$(readlink -f -- "$f" 2>/dev/null || printf '%s' "$f")
             [ -n "${seen[$canon]:-}" ] && continue
             seen[$canon]=1
             printf '%s\t%s\n' "$(file_mtime "$f")" "$f" >> "$listing"
-        done <<EOF
-$(find -L "$d" -maxdepth 3 -type f ! -name '.*' -print 2>/dev/null)
-EOF
+        done < <(find "${find_args[@]}" -print 2>/dev/null)
     done
-    # Them file o ngay thu muc home.
-    while IFS= read -r f; do
-        [ -f "$f" ] || continue
-        canon=$(readlink -f -- "$f" 2>/dev/null || printf '%s' "$f")
-        [ -n "${seen[$canon]:-}" ] && continue
-        seen[$canon]=1
-        printf '%s\t%s\n' "$(file_mtime "$f")" "$f" >> "$listing"
-    done <<EOF
-$(find -L "$HOME" -maxdepth 1 -type f ! -name '.*' -print 2>/dev/null)
-EOF
+}
 
-    if [ ! -s "$listing" ]; then
-        warn "Không tìm thấy file nào trong Download/home."
-        warn "Hãy chạy termux-setup-storage, hoặc nhập đường dẫn thủ công."
+# Hien danh sach theo trang, chon bang so (mot hoac nhieu: 1,3,5).
+# Tham so: listing, tieu de, thu muc goc de hien duong dan tuong doi (co the rong).
+# Dat SELECTED_FILES. Tra 1 neu huy/khong co file.
+select_from_listing() {
+    local listing="$1" title="$2" base="${3:-}"
+    local -a paths=() stamps=()
+    local ts path
+    while IFS=$'\t' read -r ts path; do
+        stamps+=("$ts")
+        paths+=("$path")
+    done < <(sort -t "$(printf '\t')" -k1,1 -rn "$listing" | head -n 200)
+
+    local total=${#paths[@]}
+    if [ "$total" -eq 0 ]; then
+        warn "Không tìm thấy file nào phù hợp."
         return 1
     fi
 
-    local -a paths=()
-    local ts path n=0
-    info ""
-    info "${C_BOLD}File gần đây nhất:${C_RESET}"
-    while IFS=$'\t' read -r ts path; do
-        n=$((n + 1))
-        paths+=("$path")
-        printf ' %2d) %s  (%s)\n' "$n" "$(basename -- "$path")" "$(human_size "$(file_size "$path")")"
-        printf '     %s\n' "$path"
-    done <<EOF
-$(sort -t "$(printf '\t')" -k1,1 -rn "$listing" | head -n 20)
-EOF
+    local page=0 page_size=20
+    local pages=$(( (total + page_size - 1) / page_size ))
+    local start end i rel when choice num
+    while true; do
+        start=$((page * page_size))
+        end=$((start + page_size))
+        [ "$end" -gt "$total" ] && end=$total
+        info ""
+        info "${C_BOLD}$title${C_RESET} (trang $((page + 1))/$pages, $total file, mới nhất trước)"
+        i=$start
+        while [ "$i" -lt "$end" ]; do
+            path=${paths[$i]}
+            when=$(date -d "@${stamps[$i]}" '+%d/%m %H:%M' 2>/dev/null || printf '')
+            printf ' %3d) %s  (%s%s)\n' "$((i + 1))" "$(basename -- "$path")" \
+                "$(human_size "$(file_size "$path")")" "${when:+, $when}"
+            if [ -n "$base" ]; then
+                rel=${path#"$base"/}
+                [ "$rel" != "$(basename -- "$path")" ] && printf '      %s\n' "$rel"
+            else
+                printf '      %s\n' "$path"
+            fi
+            i=$((i + 1))
+        done
+        info "Chọn số để upload (một file: 3, nhiều file: 1,3,5), n trang sau, p trang trước, 0 hủy."
+        printf 'Chọn: '
+        read -r choice || return 1
+        choice=$(normalize_path "$choice")
+        case "$choice" in
+            ''|0|q|Q) return 1 ;;
+            n|N)
+                if [ "$page" -lt $((pages - 1)) ]; then page=$((page + 1)); else warn "Đã ở trang cuối."; fi
+                continue
+                ;;
+            p|P)
+                if [ "$page" -gt 0 ]; then page=$((page - 1)); else warn "Đã ở trang đầu."; fi
+                continue
+                ;;
+        esac
+        # Phan tich danh sach so, cach nhau bang dau phay hoac khoang trang.
+        local -a picked=()
+        declare -A picked_seen=()
+        local valid=1
+        for num in ${choice//,/ }; do
+            case "$num" in
+                ''|*[!0-9]*) valid=0; break ;;
+            esac
+            if [ "$num" -lt 1 ] || [ "$num" -gt "$total" ]; then
+                valid=0; break
+            fi
+            [ -n "${picked_seen[$num]:-}" ] && continue
+            picked_seen[$num]=1
+            picked+=("${paths[$((num - 1))]}")
+        done
+        if [ "$valid" -ne 1 ] || [ "${#picked[@]}" -eq 0 ]; then
+            err "Lựa chọn không hợp lệ, anh nhập số trong danh sách (vd 1 hoặc 1,3,5)."
+            continue
+        fi
+        SELECTED_FILES=("${picked[@]}")
+        return 0
+    done
+}
 
-    local choice
-    printf 'Chọn số (0 để hủy): '
+pick_recent_files() {
+    local listing
+    listing=$(mktemp "$CACHE_DIR/.listing.XXXXXX") || return 1
+    TMP_FILES+=("$listing")
+    declare -A seen=()
+    collect_files "$listing" 3 "" \
+        "$HOME/storage/downloads" "$HOME/storage/shared/Download" \
+        "/sdcard/Download" "$HOME/Downloads"
+    collect_files "$listing" 1 "" "$HOME"
+    if [ ! -s "$listing" ]; then
+        warn "Không tìm thấy file nào trong Download/home."
+        warn "Hãy chạy termux-setup-storage, hoặc quét thư mục/nhập đường dẫn thủ công."
+        return 1
+    fi
+    select_from_listing "$listing" "File gần đây nhất" ""
+}
+
+# Quet mot thu muc (chon bang so hoac nhap duong dan), loc duoi file, chon bang so.
+scan_folder_picker() {
+    local -a labels=() folders=()
+    local d canon
+    declare -A folder_seen=()
+    for d in "$HOME/storage/downloads" "/sdcard/Download" \
+             "$HOME/storage/shared" "$HOME" "$PWD"; do
+        [ -d "$d" ] || continue
+        canon=$(readlink -f -- "$d" 2>/dev/null || printf '%s' "$d")
+        [ -n "${folder_seen[$canon]:-}" ] && continue
+        folder_seen[$canon]=1
+        folders+=("$d")
+        case "$d" in
+            "$HOME/storage/downloads") labels+=("Download (~/storage/downloads)") ;;
+            "/sdcard/Download")        labels+=("Download (/sdcard/Download)") ;;
+            "$HOME/storage/shared")    labels+=("Bộ nhớ trong (~/storage/shared)") ;;
+            "$HOME")                   labels+=("Thư mục home (~)") ;;
+            "$PWD")                    labels+=("Thư mục hiện tại ($PWD)") ;;
+            *)                         labels+=("$d") ;;
+        esac
+    done
+
+    info ""
+    info "${C_BOLD}Quét thư mục nào?${C_RESET}"
+    local i=0
+    while [ "$i" -lt "${#folders[@]}" ]; do
+        printf ' %d) %s\n' "$((i + 1))" "${labels[$i]}"
+        i=$((i + 1))
+    done
+    printf ' %d) Nhập đường dẫn thư mục khác\n' "$((i + 1))"
+    info " 0) Hủy"
+    local choice folder
+    printf 'Chọn số: '
     read -r choice || return 1
     case "$choice" in
         ''|0) return 1 ;;
         *[!0-9]*) err "Lựa chọn không hợp lệ."; return 1 ;;
     esac
-    if [ "$choice" -lt 1 ] || [ "$choice" -gt "${#paths[@]}" ]; then
+    if [ "$choice" -ge 1 ] && [ "$choice" -le "${#folders[@]}" ]; then
+        folder=${folders[$((choice - 1))]}
+    elif [ "$choice" -eq $((i + 1)) ]; then
+        read -r -e -p "Đường dẫn thư mục: " folder || return 1
+        folder=$(normalize_path "$folder")
+    else
         err "Số ngoài danh sách."
         return 1
     fi
-    PICKED_FILE=${paths[$((choice - 1))]}
-    return 0
+    if [ ! -d "$folder" ]; then
+        err "Không phải thư mục hoặc không đọc được: $folder"
+        info "Nếu thư mục ở bộ nhớ điện thoại, chạy termux-setup-storage rồi thử lại."
+        return 1
+    fi
+
+    info ""
+    info "Phạm vi quét:"
+    info " 1) Chỉ thư mục này"
+    info " 2) Cả thư mục con (sâu tối đa 8 cấp)"
+    printf 'Chọn số [2]: '
+    read -r choice || return 1
+    local depth=8
+    case "$choice" in
+        ''|2) depth=8 ;;
+        1) depth=1 ;;
+        0) return 1 ;;
+        *) err "Lựa chọn không hợp lệ."; return 1 ;;
+    esac
+
+    local ext_input exts="" ext
+    info "Lọc đuôi file: Enter để lấy tất cả, hoặc nhập vd: apk zip mp4"
+    read -r -p "Đuôi file: " ext_input || return 1
+    for ext in ${ext_input//,/ }; do
+        ext=${ext#.}
+        case "$ext" in
+            ''|*[!A-Za-z0-9]*) err "Đuôi file không hợp lệ: $ext"; return 1 ;;
+        esac
+        exts="$exts $ext"
+    done
+    exts=${exts# }
+
+    local listing
+    listing=$(mktemp "$CACHE_DIR/.listing.XXXXXX") || return 1
+    TMP_FILES+=("$listing")
+    declare -A seen=()
+    info "Đang quét $folder ..."
+    collect_files "$listing" "$depth" "$exts" "$folder"
+    if [ ! -s "$listing" ]; then
+        warn "Không tìm thấy file nào trong $folder${exts:+ với đuôi: $exts}."
+        return 1
+    fi
+    select_from_listing "$listing" "Kết quả quét: $folder" "$folder"
 }
 
-# Dat CHOSEN_FILE. Tra 1 neu nguoi dung huy.
-choose_file() {
+# Dat CHOSEN_FILES (mot hoac nhieu file). Tra 1 neu nguoi dung huy.
+choose_files() {
     local input
     info ""
-    info "Nhập đường dẫn file (Tab để gợi ý tên file),"
-    info "hoặc gõ c để chọn file gần đây trong Download, 0 để hủy."
-    info "Ví dụ: ~/storage/downloads/app.apk"
-    read -r -e -p "Đường dẫn: " input || return 1
+    info "${C_BOLD}Chọn file cần upload:${C_RESET}"
+    info " 1) Quét thư mục rồi chọn bằng số"
+    info " 2) File gần đây trong Download"
+    info " 3) Nhập đường dẫn file thủ công"
+    info " 0) Hủy"
+    printf 'Chọn số: '
+    read -r input || return 1
     input=$(normalize_path "$input")
+    SELECTED_FILES=()
     case "$input" in
         ''|0) return 1 ;;
-        c|C)
-            PICKED_FILE=""
-            pick_recent_file || return 1
-            CHOSEN_FILE=$PICKED_FILE
+        1|s|S)
+            scan_folder_picker || return 1
+            ;;
+        2|c|C)
+            pick_recent_files || return 1
+            ;;
+        3)
+            local path
+            info "Ví dụ: ~/storage/downloads/app.apk"
+            read -r -e -p "Đường dẫn file: " path || return 1
+            path=$(normalize_path "$path")
+            [ -n "$path" ] && [ "$path" != "0" ] || return 1
+            SELECTED_FILES=("$path")
+            ;;
+        */*|~*)
+            # Tuong thich cach cu: go thang duong dan file.
+            SELECTED_FILES=("$input")
             ;;
         *)
-            CHOSEN_FILE=$input
+            err "Lựa chọn không hợp lệ."
+            return 1
             ;;
     esac
-    validate_file "$CHOSEN_FILE" || return 1
+    CHOSEN_FILES=("${SELECTED_FILES[@]}")
+    local f
+    for f in "${CHOSEN_FILES[@]}"; do
+        validate_file "$f" || return 1
+    done
     return 0
 }
 
-confirm_upload() {
-    local service_label="$1" file="$2" extra="$3" ans
+confirm_upload_files() {
+    local service_label="$1" extra="$2" ans f total=0 size
     info ""
-    info "${C_BOLD}Sắp upload:${C_RESET}"
-    info "  File: $(basename -- "$file")"
-    info "  Dung lượng: $(human_size "$(file_size "$file")") ($(file_size "$file") byte)"
-    info "  Đích : $service_label"
+    info "${C_BOLD}Sắp upload ${#CHOSEN_FILES[@]} file:${C_RESET}"
+    for f in "${CHOSEN_FILES[@]}"; do
+        size=$(file_size "$f")
+        total=$((total + size))
+        info "  - $(basename -- "$f") ($(human_size "$size"))"
+    done
+    info "  Tổng dung lượng: $(human_size "$total") ($total byte)"
+    info "  Đích: $service_label"
     [ -n "$extra" ] && info "  $extra"
     info "  Link trả về ai có cũng mở được, đừng chia sẻ file riêng tư."
     printf 'Enter để upload, 0 để hủy: '
@@ -720,17 +895,21 @@ ${C_BOLD}Hướng dẫn nhanh${C_RESET}
    Vào menu Cài đặt để nhập key, key chỉ lưu trên máy anh.
 3. Gofile không cần tài khoản: upload guest sẽ tạo thư mục công khai.
    Có token riêng thì vào Cài đặt nhập để file vào tài khoản của anh.
-4. Upload nhiều file từ dòng lệnh:
+4. Chọn file bằng số: khi upload, chọn mục 1 để quét một thư mục
+   (Download, bộ nhớ trong, home hoặc thư mục tự nhập), lọc đuôi file
+   nếu muốn, rồi gõ số thứ tự, nhiều file cách nhau bằng dấu phẩy
+   (vd 1,3,5). Danh sách dài thì gõ n/p để chuyển trang.
+5. Upload nhiều file từ dòng lệnh:
      upfile gofile file1.apk file2.zip
      upfile pixeldrain file1.apk
      upfile both file1.apk
    Nhiều file Gofile trong một lệnh sẽ chung một thư mục, một link.
-5. Giới hạn dung lượng theo gói tài khoản của từng dịch vụ.
+6. Giới hạn dung lượng theo gói tài khoản của từng dịch vụ.
    Script không tự upload lại khi lỗi mạng để tránh trùng file.
-6. Cập nhật script: menu mục 8, hoặc chạy upfile update.
+7. Cập nhật script: menu mục 8, hoặc chạy upfile update.
    Script tự tải bản mới từ GitHub, kiểm tra phiên bản và cú pháp,
    giữ bản cũ dự phòng trong ~/.cache/upfile/ rồi mở lại menu mới.
-7. Config: $CONFIG_FILE (chmod 600)
+8. Config: $CONFIG_FILE (chmod 600)
    Lịch sử: $HISTORY_FILE
 EOF
 }
@@ -784,30 +963,35 @@ menu_upload() {
             extra="Pixeldrain cần API key; Gofile guest được."
             ;;
     esac
-    CHOSEN_FILE=""
-    choose_file || { info "Đã hủy."; return 1; }
-    confirm_upload "$label" "$CHOSEN_FILE" "$extra" || { info "Đã hủy."; return 1; }
+    CHOSEN_FILES=()
+    choose_files || { info "Đã hủy."; return 1; }
+    confirm_upload_files "$label" "$extra" || { info "Đã hủy."; return 1; }
 
-    local rc=0 links=()
+    local rc=0 links=() f folder_for_batch="$GOFILE_FOLDER_ID"
     if [ "$service" = "gofile" ] || [ "$service" = "both" ]; then
-        if upload_gofile "$CHOSEN_FILE" "$GOFILE_FOLDER_ID"; then
-            links+=("$LAST_LINK")
-        else
-            rc=1
-        fi
+        for f in "${CHOSEN_FILES[@]}"; do
+            if upload_gofile "$f" "$folder_for_batch"; then
+                links+=("$LAST_LINK")
+                [ -n "$LAST_GOFILE_FOLDER" ] && folder_for_batch=$LAST_GOFILE_FOLDER
+            else
+                rc=1
+            fi
+        done
     fi
     if [ "$service" = "pixeldrain" ] || [ "$service" = "both" ]; then
-        if upload_pixeldrain "$CHOSEN_FILE"; then
-            links+=("$LAST_LINK")
-        else
-            rc=1
-        fi
+        for f in "${CHOSEN_FILES[@]}"; do
+            if upload_pixeldrain "$f"; then
+                links+=("$LAST_LINK")
+            else
+                rc=1
+            fi
+        done
     fi
     if [ "${#links[@]}" -gt 0 ]; then
         info ""
         info "${C_BOLD}Link để copy:${C_RESET}"
         local l
-        for l in "${links[@]}"; do printf '%s\n' "$l"; done
+        printf '%s\n' "${links[@]}" | awk '!seen[$0]++' 
         # Copy link cuối cùng nếu có Termux:API.
         copy_link "${links[$((${#links[@]} - 1))]}" || true
     fi
