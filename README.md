@@ -1,8 +1,8 @@
-# upfile — Menu Termux upload Gofile & Pixeldrain
+# upfile — Menu Termux upload/download Gofile & Pixeldrain
 
 ![upfile logo](assets/logo.svg)
 
-Script menu tiếng Việt cho Termux, upload file qua API chính thức:
+Script menu tiếng Việt cho Termux, upload và download file qua API chính thức:
 
 - **Gofile**: `POST https://upload.gofile.io/uploadfile` — upload guest được, không cần tài khoản; có token riêng thì nhập trong Cài đặt để file vào tài khoản của anh. Nhiều file trong một lệnh sẽ chung một thư mục, một link.
 - **Pixeldrain**: `PUT https://pixeldrain.com/api/file/{tên-file}` — **bắt buộc API key**, Pixeldrain không hỗ trợ upload ẩn danh. Lấy key tại https://pixeldra.in/user/api_keys
@@ -48,6 +48,7 @@ chmod +x upfile.sh
 6. Kiểm tra cấu hình và kết nối
 7. Hướng dẫn
 8. Kiểm tra cập nhật
+9. Tải file về (Gofile / Pixeldrain / link trực tiếp)
 0. Thoát
 
 Khi chọn file, script hỏi cách lấy file:
@@ -67,12 +68,35 @@ Khi chọn file, script hỏi cách lấy file:
 upfile gofile ~/storage/downloads/app.apk
 upfile pixeldrain file1.zip file2.apk
 upfile both ~/storage/downloads/app.apk
+upfile download https://pixeldrain.com/u/AbC123
+upfile download https://gofile.io/d/AbC12345
+upfile download -d ~/storage/downloads https://example.com/file.zip
 upfile history
 upfile status
 upfile check-update
 upfile update
 upfile --help
 ```
+
+## Tải file về (Download)
+
+Vào menu mục **9**, dán link rồi chọn thư mục lưu bằng số (Enter = Download),
+hoặc dùng dòng lệnh `upfile download [-d THU_MUC] LINK...`. Hỗ trợ:
+
+- **Pixeldrain**: link `pixeldrain.com/u/...` hoặc `pixeldrain.com/api/file/...`.
+  Script lấy tên/dung lượng thật từ API rồi tải; có API key đã lưu thì gửi kèm
+  để tải file của chính tài khoản anh (tránh giới hạn băng thông/captcha).
+- **Gofile**: link `gofile.io/d/...`. Script đọc danh sách file trong thư mục
+  (kể cả thư mục con), nhiều file thì chọn bằng số như khi upload, Enter là tải
+  tất cả. Thư mục có mật khẩu sẽ hỏi mật khẩu. Riêng tính năng này cần
+  Node.js: `pkg install nodejs -y` (script dùng bộ tạo website-token chính
+  thức, bản mới nhất của Gofile; không hardcode secret).
+- **Link tải trực tiếp** bất kỳ `http(s)://...`.
+
+File đang tải dở được giữ với đuôi `.part`; chạy lại đúng link đó script sẽ
+tải tiếp từ chỗ dở (resume) thay vì tải lại từ đầu. File đích đã tồn tại thì
+script tự đổi tên `ten (1).ext`, không ghi đè. Lịch sử tải cũng lưu chung vào
+file lịch sử (mục `pixeldrain-dl` / `gofile-dl` / `direct-dl`).
 
 ## Cập nhật
 

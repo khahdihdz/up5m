@@ -21,12 +21,35 @@ done
 for a in "$@"; do
   if [ "$a" = "-K" ]; then cat >> "{stdin_cap}"; fi
 done
+has_T=0
+for a in "$@"; do [ "$a" = "-T" ] && has_T=1; done
 case "$url" in
+  *api.gofile.io/accounts)
+    printf '%s' '{{"status":"ok","data":{{"token":"guest-dl-token-456"}}}}' > "$out"
+    printf '200' ;;
+  *gofile.io/js/wt.obf.js)
+    printf '%s' 'globalThis.generateWT = function(t) {{ return "wt-for-" + t; }};' > "$out"
+    printf '200' ;;
+  *api.gofile.io/contents/*)
+    printf '%s' '{{"status":"ok","data":{{"canAccess":true,"children":{{"id1":{{"id":"id1","type":"file","name":"gofile one.apk","size":16,"link":"https://store.example/gofile-one.apk"}},"id2":{{"id":"id2","type":"file","name":"gofile-two.zip","size":16,"link":"https://store.example/gofile-two.zip"}}}}}}}}' > "$out"
+    printf '200' ;;
+  *store.example/*)
+    printf '%s' 'gofile-download!' > "$out"
+    printf '200' ;;
+  *pixeldrain.com/api/file/*/info)
+    printf '%s' '{{"id":"XyZ789","name":"pixel file.apk","size":17,"can_download":true}}' > "$out"
+    printf '200' ;;
+  *example.com/*)
+    printf '%s' 'direct-download!' > "$out"
+    printf '200' ;;
   *upload.gofile.io*)
     printf '%s' '{{"status":"ok","data":{{"id":"file-uuid","name":"x","parentFolder":"11111111-2222-3333-4444-555555555555","parentFolderCode":"AbC12345","downloadPage":"https://gofile.io/d/AbC12345","guestToken":"guest-secret-123"}}}}' > "$out"
     printf '200' ;;
   *pixeldrain.com/api/file/*)
-    if [ "${{MOCK_FAIL:-}}" = "pixeldrain" ]; then
+    if [ "$has_T" = "0" ]; then
+      printf '%s' 'pixel-downloaded!' > "$out"
+      printf '200'
+    elif [ "${{MOCK_FAIL:-}}" = "pixeldrain" ]; then
       printf '%s' '{{"success":false,"value":"authentication_failed","message":"bad key"}}' > "$out"
       printf '401'
     else
@@ -109,6 +132,45 @@ r=run([], inp='1\n1\n1\n2\ntxt\nn\n21\n\n\n0\n')
 print(r.stdout[-800:])
 assert r.returncode==0 and 'f05.txt' in r.stdout and 'trang 2/2' in r.stdout
 print('Scan pagination OK')
+
+
+# Download: Pixeldrain link, Gofile folder link, direct link, menu download
+dl_dir = tmp/'downloads'; dl_dir.mkdir(exist_ok=True)
+capture.write_text(''); stdin_cap.write_text('')
+r=run(['download','-d',str(dl_dir),'https://pixeldrain.com/u/XyZ789'])
+print(r.stdout); print(r.stderr)
+assert r.returncode==0, r.returncode
+assert (dl_dir/'pixel file.apk').read_bytes()==b'pixel-downloaded!'
+assert not (dl_dir/'pixel file.apk.part').exists()
+cap=capture.read_text()
+assert '/api/file/XyZ789/info' in cap and '?download' in cap and '<-C>' in cap, cap
+assert 'fake-pixel-key-999' not in cap, 'key leaked into argv'
+print('Download Pixeldrain OK')
+
+r=run(['download','-d',str(dl_dir),'https://gofile.io/d/AbC12345'], extra_env={'UPFILE_CONFIG_DIR':str(tmp/'config-dl')})
+print(r.stdout); print(r.stderr)
+assert r.returncode==0, r.returncode
+assert (dl_dir/'gofile one.apk').read_bytes()==b'gofile-download!'
+assert (dl_dir/'gofile-two.zip').read_bytes()==b'gofile-download!'
+cap=capture.read_text(); std=stdin_cap.read_text()
+assert 'X-Website-Token: wt-for-guest-dl-token-456' in cap, cap
+assert 'Cookie: accountToken=guest-dl-token-456' in std, std
+assert 'accountToken=guest-dl-token-456' not in cap and 'Bearer guest-dl-token-456' not in cap, 'gofile token leaked into argv'
+print('Download Gofile OK')
+
+r=run(['download','-d',str(dl_dir),'https://example.com/files/direct%20file.zip?x=1'])
+print(r.stdout); print(r.stderr)
+assert r.returncode==0 and (dl_dir/'direct file.zip').read_bytes()==b'direct-download!'
+hist=(tmp/'data/history.tsv').read_text()
+assert 'pixeldrain-dl' in hist and 'gofile-dl' in hist and 'direct-dl' in hist, hist
+print('Download direct OK')
+
+# Menu download (item 9): default dir = ~/storage/downloads, collision renamed
+r=run([], inp='9\nhttps://pixeldrain.com/u/XyZ789\n\n\n0\n')
+print(r.stdout[-1000:])
+assert r.returncode==0 and 'Tải xong' in r.stdout
+assert (home/'storage/downloads'/'pixel file.apk').read_bytes()==b'pixel-downloaded!'
+print('Menu download OK')
 
 # Pixeldrain auth error
 r=run(['pixeldrain', str(f1)], extra_env={'MOCK_FAIL':'pixeldrain'})

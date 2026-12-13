@@ -1,10 +1,10 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# upfile - Menu Termux upload file lên Gofile và Pixeldrain qua API chính thức.
+# upfile - Menu Termux upload/download file Gofile và Pixeldrain qua API chính thức.
 # Gofile: POST https://upload.gofile.io/uploadfile (guest được, token tùy chọn)
 # Pixeldrain: PUT https://pixeldrain.com/api/file/{name} (bắt buộc API key)
 
 APP_NAME="upfile"
-APP_VERSION="1.2.1"
+APP_VERSION="1.3.0"
 
 set -u
 umask 077
@@ -741,6 +741,538 @@ upload_batch() {
 }
 
 # ---------- Cai dat key/token ----------
+# ---------- Download file ----------
+GOFILE_API_BASE="${UPFILE_GOFILE_API_BASE:-https://api.gofile.io}"
+GOFILE_WEB_BASE="${UPFILE_GOFILE_WEB_BASE:-https://gofile.io}"
+DOWNLOAD_UA="Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+DOWNLOAD_LANG="en-GB"
+
+json_number() {
+    sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$1" | head -n 1
+}
+
+sanitize_filename() {
+    local name="$1"
+    name=${name##*/}
+    name=$(printf '%s' "$name" | tr -d '\000-\037\177' | sed 's/^[. ]*//; s/[. ]*$//')
+    [ -n "$name" ] || name="download.bin"
+    printf '%s' "$name"
+}
+
+# Duong dan dich chua ton tai: ten goc, roi "ten (1).ext", "ten (2).ext"...
+unique_dest_path() {
+    local dir="$1" name="$2" base ext candidate n=1
+    candidate="$dir/$name"
+    [ ! -e "$candidate" ] && { printf '%s' "$candidate"; return 0; }
+    case "$name" in
+        *.*) base=${name%.*}; ext=.${name##*.} ;;
+        *)   base=$name; ext="" ;;
+    esac
+    while [ -e "$dir/$base ($n)$ext" ]; do n=$((n + 1)); done
+    printf '%s' "$dir/$base ($n)$ext"
+}
+
+default_download_dir() {
+    local d
+    for d in "$HOME/storage/downloads" "$HOME/storage/shared/Download" \
+             "/sdcard/Download" "$HOME/Downloads" "$HOME"; do
+        [ -d "$d" ] && { printf '%s' "$d"; return 0; }
+    done
+    printf '%s' "$HOME"
+}
+
+# Chon thu muc luu bang so. Dat DL_DIR. Enter = mac dinh.
+choose_download_dir() {
+    local -a folders=() labels=()
+    local d canon
+    declare -A seen_dir=()
+    for d in "$HOME/storage/downloads" "/sdcard/Download" \
+             "$HOME/storage/shared" "$HOME" "$PWD"; do
+        [ -d "$d" ] || continue
+        canon=$(readlink -f -- "$d" 2>/dev/null || printf '%s' "$d")
+        [ -n "${seen_dir[$canon]:-}" ] && continue
+        seen_dir[$canon]=1
+        folders+=("$d")
+        case "$d" in
+            "$HOME/storage/downloads") labels+=("Download (~/storage/downloads)") ;;
+            "/sdcard/Download")        labels+=("Download (/sdcard/Download)") ;;
+            "$HOME/storage/shared")    labels+=("Bộ nhớ trong (~/storage/shared)") ;;
+            "$HOME")                   labels+=("Thư mục home (~)") ;;
+            "$PWD")                    labels+=("Thư mục hiện tại ($PWD)") ;;
+            *)                         labels+=("$d") ;;
+        esac
+    done
+    info ""
+    info "${C_BOLD}Lưu file vào thư mục nào?${C_RESET}"
+    local i=0
+    while [ "$i" -lt "${#folders[@]}" ]; do
+        printf ' %d) %s\n' "$((i + 1))" "${labels[$i]}"
+        i=$((i + 1))
+    done
+    printf ' %d) Nhập đường dẫn thư mục khác\n' "$((i + 1))"
+    info "Enter = mục 1, 0 = hủy"
+    local choice
+    printf 'Chọn số: '
+    read -r choice || return 1
+    case "$choice" in
+        '') DL_DIR=${folders[0]} ;;
+        0) return 1 ;;
+        *[!0-9]*) err "Lựa chọn không hợp lệ."; return 1 ;;
+        *)
+            if [ "$choice" -ge 1 ] && [ "$choice" -le "${#folders[@]}" ]; then
+                DL_DIR=${folders[$((choice - 1))]}
+            elif [ "$choice" -eq $((i + 1)) ]; then
+                read -r -e -p "Đường dẫn thư mục: " DL_DIR || return 1
+                DL_DIR=$(normalize_path "$DL_DIR")
+            else
+                err "Số ngoài danh sách."; return 1
+            fi
+            ;;
+    esac
+    mkdir -p -- "$DL_DIR" 2>/dev/null
+    if [ ! -d "$DL_DIR" ] || [ ! -w "$DL_DIR" ]; then
+        err "Không ghi được vào thư mục: $DL_DIR"
+        info "Nếu là bộ nhớ điện thoại, chạy termux-setup-storage rồi thử lại."
+        return 1
+    fi
+    return 0
+}
+
+# Chay curl voi Cookie accountToken qua stdin config (token khong nam tren dong lenh).
+run_curl_gofile_cookie() {
+    local token="$1"; shift
+    local escaped=${token//\\/\\\\}
+    escaped=${escaped//\"/\\\"}
+    ( set -o pipefail
+      printf 'header = "Cookie: accountToken=%s"\n' "$escaped" | curl -K - "$@" )
+}
+
+# Tai mot URL ve dest_dir/filename. Ho tro tiep tuc file .part do dang (resume).
+# Tham so: url dest_dir filename expected_size(0=khong biet) auth_mode auth_value
+# auth_mode: none | bearer | gofile-cookie. Dat LAST_DOWNLOADED.
+download_url_to_file() {
+    local url="$1" dest_dir="$2" filename="$3" expected="${4:-0}"
+    local auth_mode="${5:-none}" auth_value="${6:-}"
+    filename=$(sanitize_filename "$filename")
+    mkdir -p -- "$dest_dir" 2>/dev/null
+    if [ ! -d "$dest_dir" ] || [ ! -w "$dest_dir" ]; then
+        err "Không ghi được vào thư mục: $dest_dir"
+        return 1
+    fi
+    local dest part
+    dest=$(unique_dest_path "$dest_dir" "$filename")
+    part="$dest.part"
+    if [ -s "$part" ]; then
+        info "Thấy file tải dở $(basename -- "$part") ($(human_size "$(file_size "$part")")), tải tiếp từ đó."
+    fi
+    info ""
+    info "Đang tải: $filename"
+    [ "$expected" -gt 0 ] 2>/dev/null && info "Dung lượng: $(human_size "$expected") ($expected byte)"
+    info "Lưu vào: $dest"
+
+    local -a curl_args=(--progress-bar --connect-timeout 30 -L --fail
+        -A "$DOWNLOAD_UA" -o "$part" -w '%{http_code}')
+    local http_code curl_rc attempt
+    for attempt in 1 2; do
+        local -a args=("${curl_args[@]}")
+        [ "$attempt" -eq 1 ] && args+=(-C -)
+        case "$auth_mode" in
+            bearer)        http_code=$(run_curl "$auth_value" "${args[@]}" "$url") ;;
+            gofile-cookie) http_code=$(run_curl_gofile_cookie "$auth_value" "${args[@]}" "$url") ;;
+            *)             http_code=$(curl "${args[@]}" "$url") ;;
+        esac
+        curl_rc=$?
+        # 33 = server khong ho tro resume (range): xoa phan do, tai lai tu dau.
+        if [ "$curl_rc" -eq 33 ] && [ "$attempt" -eq 1 ]; then
+            warn "Server không hỗ trợ tải tiếp, tải lại từ đầu."
+            rm -f -- "$part"
+            continue
+        fi
+        break
+    done
+    if [ "$curl_rc" -ne 0 ]; then
+        err "Tải thất bại (curl exit $curl_rc, HTTP ${http_code:-000})."
+        if [ -s "$part" ]; then
+            warn "Đã giữ phần tải dở tại: $part"
+            warn "Chạy lại đúng lệnh/link đó để tải tiếp, đừng xóa file .part."
+        fi
+        case "$http_code" in
+            401|403) err "Server từ chối quyền tải (link hết hạn, cần đăng nhập/captcha, hoặc token sai)." ;;
+            404)     err "Không thấy file (link sai hoặc file đã bị xóa)." ;;
+            416)     err "Phần tải dở dài hơn file trên server; xóa file .part rồi tải lại." ;;
+        esac
+        return 1
+    fi
+    local got
+    got=$(file_size "$part")
+    if [ "$expected" -gt 0 ] 2>/dev/null && [ "$got" -ne "$expected" ]; then
+        err "Dung lượng tải về ($got byte) khác dung lượng server báo ($expected byte)."
+        warn "Đã giữ file .part tại: $part — chạy lại để tải tiếp/kiểm tra."
+        return 1
+    fi
+    mv -f -- "$part" "$dest" || { err "Không đổi tên được file .part thành file hoàn chỉnh."; return 1; }
+    LAST_DOWNLOADED=$dest
+    ok "Tải xong: $dest ($(human_size "$got"))"
+    return 0
+}
+
+# ---------- Download Pixeldrain ----------
+parse_pixeldrain_id() {
+    local input="$1" id=""
+    case "$input" in
+        *pixeldrain.com/u/*|*pixeldra.in/u/*)
+            id=${input##*/u/}; id=${id%%[/?#]*} ;;
+        *pixeldrain.com/api/file/*|*pixeldra.in/api/file/*)
+            id=${input##*/api/file/}; id=${id%%[/?#]*} ;;
+        *://*) id="" ;;
+        *) id=$input ;;
+    esac
+    case "$id" in
+        ''|*[!A-Za-z0-9_-]*) return 1 ;;
+    esac
+    printf '%s' "$id"
+}
+
+download_pixeldrain() {
+    local input="$1" dest_dir="$2" id resp http_code name size can_dl
+    id=$(parse_pixeldrain_id "$input") || { err "Không đọc được ID Pixeldrain từ: $input"; return 1; }
+    resp=$(mktemp "$CACHE_DIR/.pixeldrain_info.XXXXXX") || return 1
+    TMP_FILES+=("$resp")
+    http_code=$(run_curl "$PIXELDRAIN_API_KEY" -sS --connect-timeout 30 \
+        -o "$resp" -w '%{http_code}' "$PIXELDRAIN_BASE_URL/api/file/$id/info")
+    name=""; size=0
+    if [ "$http_code" = "200" ] && ! json_success_false "$resp"; then
+        name=$(json_string "$resp" name)
+        size=$(json_number "$resp" size); size=${size:-0}
+        can_dl=$(sed -n 's/.*"can_download"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' "$resp" | head -n 1)
+        if [ "$can_dl" = "false" ]; then
+            err "Pixeldrain không cho tải file này trực tiếp."
+            local msg
+            msg=$(json_string "$resp" availability_message)
+            [ -n "$msg" ] && err "$msg"
+            err "Anh mở https://pixeldrain.com/u/$id trên trình duyệt để xem yêu cầu (captcha/giới hạn băng thông)."
+            save_error_response pixeldrain "$resp"
+            return 1
+        fi
+    elif json_success_false "$resp"; then
+        local value message
+        value=$(json_string "$resp" value); message=$(json_string "$resp" message)
+        err "Pixeldrain trả lỗi: HTTP $http_code ${value:+($value)}"
+        [ -n "$message" ] && err "$message"
+        save_error_response pixeldrain "$resp"
+        return 1
+    else
+        warn "Không lấy được thông tin file (HTTP $http_code), vẫn thử tải trực tiếp."
+    fi
+    [ -n "$name" ] || name="$id"
+    info "Pixeldrain: $name${size:+ ($(human_size "$size"))}"
+    if download_url_to_file "$PIXELDRAIN_BASE_URL/api/file/$id?download" \
+            "$dest_dir" "$name" "$size" bearer "$PIXELDRAIN_API_KEY"; then
+        save_history "pixeldrain-dl" "$(basename -- "$LAST_DOWNLOADED")" \
+            "$(file_size "$LAST_DOWNLOADED")" "https://pixeldrain.com/u/$id" "$id"
+        return 0
+    fi
+    return 1
+}
+
+# ---------- Download Gofile ----------
+parse_gofile_code() {
+    local input="$1" code=""
+    case "$input" in
+        *gofile.io/d/*) code=${input##*/d/}; code=${code%%[/?#]*} ;;
+        *://*) code="" ;;
+        *) code=$input ;;
+    esac
+    case "$code" in
+        ''|*[!A-Za-z0-9_-]*) return 1 ;;
+    esac
+    printf '%s' "$code"
+}
+
+check_node_for_gofile() {
+    if command -v node >/dev/null 2>&1; then
+        return 0
+    fi
+    err "Tải từ link thư mục Gofile cần Node.js (để chạy bộ tạo website-token chính thức của Gofile và đọc danh sách file)."
+    info "Trên Termux chạy: pkg install nodejs -y"
+    info "Pixeldrain và link tải trực tiếp không cần Node.js."
+    if command -v pkg >/dev/null 2>&1 && [ -t 0 ]; then
+        local ans
+        printf 'Cài nodejs ngay bây giờ? [y/N]: '
+        read -r ans || ans=""
+        case "$ans" in
+            y|Y|yes|YES) pkg install nodejs -y && command -v node >/dev/null 2>&1 && return 0 ;;
+        esac
+    fi
+    return 1
+}
+
+# Token guest tam thoi de doc thu muc cong khai (khong luu vao config).
+gofile_guest_token() {
+    local resp http_code token
+    resp=$(mktemp "$CACHE_DIR/.gofile_account.XXXXXX") || return 1
+    TMP_FILES+=("$resp")
+    http_code=$(curl -sS --connect-timeout 30 -A "$DOWNLOAD_UA" \
+        -H 'Content-Type: application/json' --data '{}' \
+        -o "$resp" -w '%{http_code}' "$GOFILE_API_BASE/accounts")
+    token=$(json_string "$resp" token)
+    if [ "$http_code" != "200" ] || [ -z "$token" ]; then
+        err "Không tạo được token guest Gofile (HTTP $http_code)."
+        save_error_response gofile "$resp"
+        return 1
+    fi
+    printf '%s' "$token"
+}
+
+# Website-token: tai ban wt.obf.js moi nhat tu Gofile va chay bang node,
+# dung dung User-Agent/ngon ngu se gui kem request. Khong hardcode secret
+# (Gofile xoay secret dinh ky, secret cu co the bi chan).
+gofile_website_token() {
+    local token="$1"
+    if [ -n "${UPFILE_GOFILE_WT:-}" ]; then
+        printf '%s' "$UPFILE_GOFILE_WT"
+        return 0
+    fi
+    local wt_js
+    wt_js=$(mktemp "$CACHE_DIR/.gofile_wt.XXXXXX.js") || return 1
+    TMP_FILES+=("$wt_js")
+    if ! curl -fsS --connect-timeout 30 -A "$DOWNLOAD_UA" \
+            -o "$wt_js" "$GOFILE_WEB_BASE/js/wt.obf.js" >/dev/null; then
+        err "Không tải được bộ tạo website-token của Gofile."
+        return 1
+    fi
+    local wt
+    wt=$(printf '%s' "$token" | UPFILE_DL_UA="$DOWNLOAD_UA" UPFILE_DL_LANG="$DOWNLOAD_LANG" \
+        node -e '
+const fs = require("fs");
+let token = "";
+process.stdin.on("data", d => token += d);
+process.stdin.on("end", () => {
+  globalThis.navigator = { userAgent: process.env.UPFILE_DL_UA, language: process.env.UPFILE_DL_LANG };
+  globalThis.window = globalThis;
+  eval(fs.readFileSync(process.argv[1], "utf8"));
+  if (typeof generateWT !== "function") process.exit(2);
+  process.stdout.write(String(generateWT(token)));
+});
+' "$wt_js") || { err "Không tạo được website-token Gofile (node lỗi)."; return 1; }
+    [ -n "$wt" ] || { err "Website-token Gofile rỗng."; return 1; }
+    printf '%s' "$wt"
+}
+
+# Doc mot thu muc/file Gofile, in TSV: type, name, size, link, id.
+# Dong dau: META, canAccess, passwordStatus.
+gofile_list_contents() {
+    local code="$1" token="$2" password_hash="${3:-}"
+    local wt resp http_code url
+    wt=$(gofile_website_token "$token") || return 1
+    resp=$(mktemp "$CACHE_DIR/.gofile_contents.XXXXXX") || return 1
+    TMP_FILES+=("$resp")
+    url="$GOFILE_API_BASE/contents/$code?page=1&pageSize=1000&sortField=name&sortDirection=1"
+    [ -n "$password_hash" ] && url="$url&password=$password_hash"
+    http_code=$(run_curl "$token" -sS --connect-timeout 30 -A "$DOWNLOAD_UA" \
+        -H "X-Website-Token: $wt" -H "X-BL: $DOWNLOAD_LANG" \
+        -o "$resp" -w '%{http_code}' "$url")
+    if [ "$http_code" != "200" ]; then
+        local status
+        status=$(json_string "$resp" status)
+        err "Gofile trả lỗi khi đọc thư mục: HTTP $http_code ${status:+($status)}"
+        case "$status" in
+            error-notPremium)
+                err "Gofile chặn đọc danh sách thư mục bằng API thường; script đã dùng website-token mới nhất mà vẫn bị chặn."
+                err "Anh mở link trên trình duyệt để tải, hoặc dán link tải trực tiếp của từng file vào mục Download." ;;
+            error-notFound|error-contentNotFound)
+                err "Không thấy thư mục/file (link sai hoặc đã bị xóa/hết hạn)." ;;
+        esac
+        save_error_response gofile "$resp"
+        return 1
+    fi
+    node -e '
+const fs = require("fs");
+let j;
+try { j = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
+catch (e) { console.error("JSON Gofile khong doc duoc"); process.exit(3); }
+const clean = v => String(v == null ? "" : v).replace(/[\t\r\n]/g, " ");
+const d = j.data || {};
+console.log(["META", d.canAccess === false ? "false" : "true",
+             clean(d.passwordStatus || (d.password ? "password" : ""))].join("\t"));
+const emit = item => {
+  if (!item) return;
+  const type = item.type === "folder" ? "folder" : "file";
+  console.log([type, clean(item.name), String(item.size || 0),
+               clean(item.link || ""), clean(item.id || "")].join("\t"));
+};
+if (d.children && typeof d.children === "object") {
+  Object.values(d.children).forEach(emit);
+} else if (d.type === "file" || d.link) {
+  emit(d);
+}
+' "$resp"
+}
+
+# Thu thap file trong thu muc Gofile (de quy thu muc con, toi da 5 cap).
+# Dat GF_NAMES/GF_SIZES/GF_LINKS. Tham so: code token password_hash depth interactive
+gofile_collect() {
+    local code="$1" token="$2" password_hash="$3" depth="$4" interactive="$5"
+    local listing meta can_access pw_status
+    listing=$(gofile_list_contents "$code" "$token" "$password_hash") || return 1
+    meta=$(printf '%s\n' "$listing" | head -n 1)
+    can_access=$(printf '%s' "$meta" | cut -f2)
+    pw_status=$(printf '%s' "$meta" | cut -f3)
+    if [ "$can_access" = "false" ]; then
+        if [ -z "$password_hash" ] && [ "$interactive" = "1" ] && [ -t 0 ]; then
+            local pw
+            info "Thư mục Gofile này có mật khẩu."
+            printf 'Nhập mật khẩu thư mục (Enter để hủy): '
+            read -r -s pw || pw=""
+            printf '\n'
+            [ -n "$pw" ] || { err "Đã hủy (không nhập mật khẩu)."; return 1; }
+            password_hash=$(printf '%s' "$pw" | sha256sum | cut -d' ' -f1)
+            gofile_collect "$code" "$token" "$password_hash" "$depth" "$interactive"
+            return $?
+        fi
+        err "Không truy cập được thư mục Gofile (có mật khẩu, đã hết hạn, hoặc không công khai)."
+        [ -n "$pw_status" ] && err "Trạng thái mật khẩu: $pw_status"
+        info "Từ dòng lệnh, đặt mật khẩu qua biến môi trường UPFILE_GOFILE_PASSWORD rồi chạy lại."
+        return 1
+    fi
+    local type name size link id
+    while IFS="$(printf '\t')" read -r type name size link id; do
+        [ "$type" = "META" ] && continue
+        if [ "$type" = "folder" ]; then
+            if [ "$depth" -lt 5 ] && [ -n "$id" ]; then
+                info "Thư mục con: $name"
+                gofile_collect "$id" "$token" "$password_hash" $((depth + 1)) "$interactive" || return 1
+            else
+                warn "Bỏ qua thư mục con quá sâu: $name"
+            fi
+        elif [ -n "$link" ]; then
+            GF_NAMES+=("$name"); GF_SIZES+=("${size:-0}"); GF_LINKS+=("$link")
+        else
+            warn "File không có link tải trực tiếp, bỏ qua: $name"
+        fi
+    done <<EOF
+$listing
+EOF
+    return 0
+}
+
+download_gofile() {
+    local input="$1" dest_dir="$2" interactive="${3:-0}" code token password_hash=""
+    code=$(parse_gofile_code "$input") || { err "Không đọc được mã Gofile từ: $input"; return 1; }
+    check_node_for_gofile || return 1
+    token="$GOFILE_TOKEN"
+    if [ -z "$token" ]; then
+        info "Đang lấy token guest Gofile để đọc thư mục công khai..."
+        token=$(gofile_guest_token) || return 1
+    fi
+    if [ -n "${UPFILE_GOFILE_PASSWORD:-}" ]; then
+        password_hash=$(printf '%s' "$UPFILE_GOFILE_PASSWORD" | sha256sum | cut -d' ' -f1)
+    fi
+    GF_NAMES=(); GF_SIZES=(); GF_LINKS=()
+    gofile_collect "$code" "$token" "$password_hash" 0 "$interactive" || return 1
+    local total=${#GF_NAMES[@]}
+    if [ "$total" -eq 0 ]; then
+        err "Thư mục Gofile không có file nào tải được."
+        return 1
+    fi
+    local -a pick=()
+    local i
+    if [ "$interactive" = "1" ] && [ "$total" -gt 1 ]; then
+        info ""
+        info "${C_BOLD}Thư mục Gofile có $total file:${C_RESET}"
+        i=0
+        while [ "$i" -lt "$total" ]; do
+            printf ' %d) %s (%s)\n' "$((i + 1))" "${GF_NAMES[$i]}" "$(human_size "${GF_SIZES[$i]}")"
+            i=$((i + 1))
+        done
+        info "Enter = tải tất cả, hoặc gõ số (vd 1,3,5), 0 = hủy"
+        local choice num
+        printf 'Chọn số: '
+        read -r choice || return 1
+        case "$choice" in
+            '') for ((i = 0; i < total; i++)); do pick+=("$i"); done ;;
+            0) info "Đã hủy."; return 1 ;;
+            *)
+                for num in ${choice//,/ }; do
+                    case "$num" in
+                        ''|*[!0-9]*) err "Số không hợp lệ: $num"; return 1 ;;
+                    esac
+                    if [ "$num" -lt 1 ] || [ "$num" -gt "$total" ]; then
+                        err "Số ngoài danh sách: $num"; return 1
+                    fi
+                    pick+=("$((num - 1))")
+                done
+                ;;
+        esac
+    else
+        for ((i = 0; i < total; i++)); do pick+=("$i"); done
+    fi
+    local rc=0 done_count=0 idx
+    for idx in "${pick[@]}"; do
+        if download_url_to_file "${GF_LINKS[$idx]}" "$dest_dir" "${GF_NAMES[$idx]}" \
+                "${GF_SIZES[$idx]}" gofile-cookie "$token"; then
+            done_count=$((done_count + 1))
+            save_history "gofile-dl" "$(basename -- "$LAST_DOWNLOADED")" \
+                "$(file_size "$LAST_DOWNLOADED")" "https://gofile.io/d/$code" "$code"
+        else
+            rc=1
+        fi
+    done
+    info ""
+    info "Hoàn tất $done_count/${#pick[@]} file từ Gofile."
+    return $rc
+}
+
+# ---------- Download link truc tiep ----------
+download_direct() {
+    local url="$1" dest_dir="$2" path name
+    path=${url%%[?#]*}
+    name=${path##*/}
+    # Giai ma %XX trong ten file.
+    name=$(printf '%b' "${name//%/\\x}")
+    [ -n "$name" ] || name="download.bin"
+    if download_url_to_file "$url" "$dest_dir" "$name" 0 none ""; then
+        save_history "direct-dl" "$(basename -- "$LAST_DOWNLOADED")" \
+            "$(file_size "$LAST_DOWNLOADED")" "$url" ""
+        return 0
+    fi
+    return 1
+}
+
+# Nhan dien link: Pixeldrain / Gofile / link truc tiep.
+download_dispatch() {
+    local input="$1" dest_dir="$2" interactive="${3:-0}"
+    input=$(normalize_path "$input")
+    case "$input" in
+        *pixeldrain.com/u/*|*pixeldra.in/u/*|*pixeldrain.com/api/file/*|*pixeldra.in/api/file/*)
+            download_pixeldrain "$input" "$dest_dir" ;;
+        *gofile.io/d/*)
+            download_gofile "$input" "$dest_dir" "$interactive" ;;
+        http://*|https://*)
+            download_direct "$input" "$dest_dir" ;;
+        '')
+            err "Chưa nhập link."; return 1 ;;
+        *)
+            # Ma tran: coi la ID Pixeldrain (link Gofile can dan ca link /d/...).
+            info "Không thấy dạng link quen thuộc, thử coi đây là ID Pixeldrain: $input"
+            download_pixeldrain "$input" "$dest_dir" ;;
+    esac
+}
+
+menu_download() {
+    check_curl || return 1
+    info ""
+    info "${C_BOLD}Tải file về${C_RESET}"
+    info "Dán link Pixeldrain (pixeldrain.com/u/...), link Gofile (gofile.io/d/...)"
+    info "hoặc link tải trực tiếp. File tải dở (.part) sẽ được tải tiếp."
+    local link
+    read -r -e -p "Link cần tải (0 để hủy): " link || return 1
+    link=$(normalize_path "$link")
+    [ -n "$link" ] && [ "$link" != "0" ] || { info "Đã hủy."; return 1; }
+    choose_download_dir || { info "Đã hủy."; return 1; }
+    download_dispatch "$link" "$DL_DIR" 1
+}
+
 set_secret() {
     # Tham so: config_key, nhan hien thi, bien toan cuc can cap nhat
     local config_key="$1" label="$2" var_name="$3" value
@@ -908,10 +1440,15 @@ ${C_BOLD}Hướng dẫn nhanh${C_RESET}
    Nhiều file Gofile trong một lệnh sẽ chung một thư mục, một link.
 6. Giới hạn dung lượng theo gói tài khoản của từng dịch vụ.
    Script không tự upload lại khi lỗi mạng để tránh trùng file.
-7. Cập nhật script: menu mục 8, hoặc chạy upfile update.
+7. Tải file về: menu mục 9, hoặc upfile download LINK
+   (dán link pixeldrain.com/u/..., gofile.io/d/... hoặc link trực tiếp;
+   thêm -d THU_MUC để chọn nơi lưu, mặc định là Download).
+   File tải dở để lại đuôi .part, chạy lại đúng link đó sẽ tải tiếp.
+   Riêng link thư mục Gofile cần Node.js: pkg install nodejs -y
+8. Cập nhật script: menu mục 8, hoặc chạy upfile update.
    Script tự tải bản mới từ GitHub, kiểm tra phiên bản và cú pháp,
    giữ bản cũ dự phòng trong ~/.cache/upfile/ rồi mở lại menu mới.
-8. Config: $CONFIG_FILE (chmod 600)
+9. Config: $CONFIG_FILE (chmod 600)
    Lịch sử: $HISTORY_FILE
 EOF
 }
@@ -1010,7 +1547,7 @@ show_logo() {
    \___/|_|   |_|   |___|_____|_____|
 LOGO
     printf '%s' "$C_RESET"
-    info "      ^  Upload Gofile • Pixeldrain  v$APP_VERSION"
+    info "      ^  Upload • Download Gofile • Pixeldrain  v$APP_VERSION"
     info "         github.com/khahdihdz/up5m"
 }
 
@@ -1229,6 +1766,7 @@ main_menu() {
         info " 6) Kiểm tra cấu hình và kết nối"
         info " 7) Hướng dẫn"
         info " 8) Kiểm tra cập nhật"
+        info " 9) Tải file về (Gofile / Pixeldrain / link trực tiếp)"
         info " 0) Thoát"
         printf 'Chọn: '
         read -r choice || return 0
@@ -1241,6 +1779,7 @@ main_menu() {
             6) show_status; check_connection; pause_menu ;;
             7) show_help_text; pause_menu ;;
             8) update_menu; pause_menu ;;
+            9) menu_download; pause_menu ;;
             0) info "Tạm biệt anh."; return 0 ;;
             *) warn "Lựa chọn không hợp lệ."; pause_menu ;;
         esac
@@ -1249,13 +1788,15 @@ main_menu() {
 
 usage() {
     cat <<EOF
-$APP_NAME $APP_VERSION - Upload file lên Gofile và Pixeldrain qua API (Termux)
+$APP_NAME $APP_VERSION - Upload/download file Gofile và Pixeldrain qua API (Termux)
 
 Dùng:
   $APP_NAME                         Mở menu
   $APP_NAME gofile FILE...          Upload lên Gofile (nhiều file chung một link)
   $APP_NAME pixeldrain FILE...      Upload lên Pixeldrain (cần API key)
   $APP_NAME both FILE...            Upload lên cả hai
+  $APP_NAME download LINK...        Tải file về (link Pixeldrain/Gofile/trực tiếp)
+  $APP_NAME download -d DIR LINK    Tải vào thư mục DIR (mặc định: Download)
   $APP_NAME history                 Xem lịch sử link
   $APP_NAME status                  Xem trạng thái cấu hình
   $APP_NAME check-update            Kiểm tra bản mới trên GitHub
@@ -1291,6 +1832,24 @@ main() {
             fi
             [ -n "$LAST_LINK" ] && copy_link "$LAST_LINK" || true
             return $rc
+            ;;
+        download|dl)
+            shift
+            local dl_dir="" dl_rc=0 link
+            if [ "${1:-}" = "-d" ] || [ "${1:-}" = "--dir" ]; then
+                dl_dir=$(normalize_path "${2:-}")
+                shift 2 || true
+            fi
+            if [ "$#" -eq 0 ]; then
+                err "Thiếu link. Ví dụ: $APP_NAME download https://pixeldrain.com/u/AbC123"
+                return 2
+            fi
+            check_curl || return 1
+            [ -n "$dl_dir" ] || dl_dir=$(default_download_dir)
+            for link in "$@"; do
+                download_dispatch "$link" "$dl_dir" 0 || dl_rc=1
+            done
+            return $dl_rc
             ;;
         history)
             if [ -s "$HISTORY_FILE" ]; then
