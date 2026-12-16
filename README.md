@@ -1,4 +1,4 @@
-# upfile — Menu Termux upload/download Gofile & Pixeldrain
+# upfile — Menu Termux upload/download Gofile, Pixeldrain & VexFile
 
 ![upfile logo](assets/logo.svg)
 
@@ -6,6 +6,7 @@ Script menu tiếng Việt cho Termux, upload và download file qua API chính t
 
 - **Gofile**: `POST https://upload.gofile.io/uploadfile` — upload guest được, không cần tài khoản; có token riêng thì nhập trong Cài đặt để file vào tài khoản của anh. Nhiều file trong một lệnh sẽ chung một thư mục, một link.
 - **Pixeldrain**: `PUT https://pixeldrain.com/api/file/{tên-file}` — **bắt buộc API key**, Pixeldrain không hỗ trợ upload ẩn danh. Lấy key tại https://pixeldra.in/user/api_keys
+- **VexFile**: `POST https://vexfile.com/api/upload/handle` — **bắt buộc API key** (lấy trong tài khoản VexFile: Account Settings, tab API; tài liệu tại https://vexfile.com/api-documentation). API VexFile chỉ nhận **link từ xa** để VexFile tự tải file về, chưa có upload file local trực tiếp; file trên máy sẽ được upload lên Pixeldrain trước để lấy link trực tiếp rồi VexFile tải về từ link đó (file có mặt ở cả hai nơi, cần cả hai API key).
 
 ## Cài đặt trên Termux
 
@@ -49,6 +50,7 @@ chmod +x upfile.sh
 7. Hướng dẫn
 8. Kiểm tra cập nhật
 9. Tải file về (Gofile / Pixeldrain / link trực tiếp)
+10. Upload lên VexFile (từ link, hoặc file qua Pixeldrain)
 0. Thoát
 
 Khi chọn file, script hỏi cách lấy file:
@@ -68,6 +70,8 @@ Khi chọn file, script hỏi cách lấy file:
 upfile gofile ~/storage/downloads/app.apk
 upfile pixeldrain file1.zip file2.apk
 upfile both ~/storage/downloads/app.apk
+upfile vexfile https://example.com/file.zip
+upfile vexfile ~/storage/downloads/app.apk
 upfile download https://pixeldrain.com/u/AbC123
 upfile download https://gofile.io/d/AbC12345
 upfile download -d ~/storage/downloads https://example.com/file.zip

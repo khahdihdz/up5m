@@ -2,9 +2,10 @@
 # upfile - Menu Termux upload/download file Gofile và Pixeldrain qua API chính thức.
 # Gofile: POST https://upload.gofile.io/uploadfile (guest được, token tùy chọn)
 # Pixeldrain: PUT https://pixeldrain.com/api/file/{name} (bắt buộc API key)
+# VexFile: POST https://vexfile.com/api/upload/handle (JSON token+url, chi upload tu link tu xa)
 
 APP_NAME="upfile"
-APP_VERSION="1.3.1"
+APP_VERSION="1.4.0"
 
 set -u
 umask 077
@@ -25,6 +26,7 @@ UPDATE_RAW_BASE="${UPFILE_UPDATE_BASE:-https://raw.githubusercontent.com/khahdih
 PIXELDRAIN_API_KEY="${PIXELDRAIN_API_KEY:-}"
 GOFILE_TOKEN="${GOFILE_TOKEN:-}"
 GOFILE_FOLDER_ID="${GOFILE_FOLDER_ID:-}"
+VEXFILE_API_KEY="${VEXFILE_API_KEY:-}"
 
 LAST_LINK=""
 LAST_GOFILE_FOLDER=""
@@ -106,6 +108,7 @@ load_config() {
     [ -n "$PIXELDRAIN_API_KEY" ] || PIXELDRAIN_API_KEY=$(config_get PIXELDRAIN_API_KEY)
     [ -n "$GOFILE_TOKEN" ]       || GOFILE_TOKEN=$(config_get GOFILE_TOKEN)
     [ -n "$GOFILE_FOLDER_ID" ]   || GOFILE_FOLDER_ID=$(config_get GOFILE_FOLDER_ID)
+    [ -n "$VEXFILE_API_KEY" ]    || VEXFILE_API_KEY=$(config_get VEXFILE_API_KEY)
 }
 
 # ---------- Tien ich ----------
@@ -740,16 +743,187 @@ upload_batch() {
     return $rc
 }
 
+
+json_number() {
+    sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$1" | head -n 1
+}
+
+# ---------- Upload VexFile ----------
+# API chinh thuc (trang /api-documentation sau dang nhap): chi co upload tu URL
+# tu xa: POST /api/upload/handle, JSON {token, url, name?}. Khong co endpoint
+# upload file local multipart trong tai lieu. File local: upload len Pixeldrain
+# truoc de lay link tai truc tiep, roi VexFile tu tai ve tu link do.
+VEXFILE_BASE_URL="${UPFILE_VEXFILE_BASE:-https://vexfile.com}"
+VEXFILE_KEY_PAGE="https://vexfile.com/api-documentation"
+
+json_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' \
+        -e 's/	/\\t/g' -e 's/\r/\\r/g' | tr -d '\000-\010\013\014\016-\037\177'
+}
+
+ensure_vexfile_key() {
+    if [ -n "$VEXFILE_API_KEY" ]; then
+        return 0
+    fi
+    err "VexFile bắt buộc API key."
+    info "Lấy key trong tài khoản VexFile: Account Settings, tab API ($VEXFILE_KEY_PAGE)."
+    if [ -t 0 ]; then
+        local ans
+        printf 'Nhập API key VexFile ngay bây giờ? [y/N]: '
+        read -r ans || ans=""
+        case "$ans" in
+            y|Y|yes|YES) set_vexfile_key || return 1 ;;
+            *) return 1 ;;
+        esac
+    else
+        err "Chạy menu Cài đặt (mục 5) để nhập key trước."
+        return 1
+    fi
+    [ -n "$VEXFILE_API_KEY" ]
+}
+
+# Upload mot URL tu xa len VexFile. Tham so: url [name] [size]
+upload_vexfile_url() {
+    local url="$1" name="${2:-}" size="${3:-0}"
+    ensure_vexfile_key || return 1
+    if [ -z "$name" ]; then
+        name=${url%%[?#]*}; name=${name##*/}
+        name=$(printf '%b' "${name//%/\\x}")
+        [ -n "$name" ] || name="file"
+    fi
+    local resp http_code curl_rc link file_id message body
+    resp=$(mktemp "$CACHE_DIR/.vexfile_resp.XXXXXX") || return 1
+    TMP_FILES+=("$resp")
+    body=$(printf '{"token":"%s","url":"%s","name":"%s"}' \
+        "$(json_escape "$VEXFILE_API_KEY")" \
+        "$(json_escape "$url")" \
+        "$(json_escape "$name")")
+    info ""
+    info "Đang gửi link cho VexFile tải về: $name"
+    info "VexFile tự tải file từ link nguồn, file lớn có thể chờ một lúc..."
+    # Body chua API key: gui qua stdin, khong nam tren dong lenh.
+    http_code=$(printf '%s' "$body" | curl -sS --connect-timeout 30 \
+        -H 'Content-Type: application/json' \
+        --data-binary @- \
+        -o "$resp" -w '%{http_code}' \
+        "$VEXFILE_BASE_URL/api/upload/handle")
+    curl_rc=$?
+    if [ "$curl_rc" -ne 0 ]; then
+        err "Upload VexFile thất bại ở tầng mạng (curl exit $curl_rc)."
+        err "Không tự thử lại để tránh trùng file; anh kiểm tra mạng rồi chạy lại."
+        return 1
+    fi
+    link=$(json_string "$resp" url)
+    if { [ "$http_code" != "200" ] && [ "$http_code" != "201" ]; } || [ -z "$link" ]; then
+        message=$(json_string "$resp" message)
+        [ -n "$message" ] || message=$(json_string "$resp" error)
+        err "VexFile trả lỗi: HTTP $http_code"
+        [ -n "$message" ] && err "$message"
+        case "$http_code" in
+            401|403) err "API key VexFile thiếu/sai/hết hạn. Lấy key trong Account Settings, tab API." ;;
+            404)     err "Không thấy endpoint/file nguồn (link nguồn sai hoặc đã bị xóa)." ;;
+            413)     err "File vượt giới hạn dung lượng của tài khoản VexFile." ;;
+        esac
+        save_error_response vexfile "$resp"
+        return 1
+    fi
+    file_id=$(json_number "$resp" id)
+    LAST_LINK=$link
+    save_history "vexfile" "$name" "$size" "$link" "$file_id"
+    ok "VexFile xong: $name"
+    printf 'Link: %s\n' "$link"
+    return 0
+}
+
+# Upload file local len VexFile: qua Pixeldrain lay link truc tiep truoc.
+upload_vexfile_file() {
+    local file="$1" name size
+    name=$(basename -- "$file")
+    size=$(file_size "$file")
+    ensure_vexfile_key || return 1
+    info ""
+    info "API VexFile chỉ nhận link từ xa, chưa có upload file local trực tiếp."
+    info "Script sẽ upload file lên Pixeldrain trước để lấy link trực tiếp,"
+    info "rồi VexFile tự tải về từ link đó. File sẽ có mặt ở cả hai nơi."
+    if ! upload_pixeldrain "$file"; then
+        err "Upload trung gian lên Pixeldrain thất bại, chưa gửi gì lên VexFile."
+        return 1
+    fi
+    local direct="https://pixeldrain.com/api/file/${LAST_LINK##*/}?download"
+    upload_vexfile_url "$direct" "$name" "$size"
+}
+
+# Nhan ca link http(s) lan file local.
+upload_vexfile() {
+    local input
+    input=$(normalize_path "$1")
+    case "$input" in
+        http://*|https://*) upload_vexfile_url "$input" ;;
+        *)
+            if ! validate_file "$input"; then
+                return 1
+            fi
+            upload_vexfile_file "$input"
+            ;;
+    esac
+}
+
+menu_upload_vexfile() {
+    check_curl || return 1
+    ensure_vexfile_key || return 1
+    info ""
+    info "${C_BOLD}Upload lên VexFile${C_RESET}"
+    info "API VexFile chỉ nhận link từ xa (VexFile tự tải file về)."
+    info " 1) Dán link file trực tiếp để VexFile tải về"
+    info " 2) Chọn file trên máy (upload Pixeldrain trước, rồi VexFile tải về)"
+    info " 0) Hủy"
+    local choice rc=0 links=() f
+    printf 'Chọn số: '
+    read -r choice || return 1
+    case "$choice" in
+        1)
+            local link
+            read -r -e -p "Link file trực tiếp (0 để hủy): " link || return 1
+            link=$(normalize_path "$link")
+            [ -n "$link" ] && [ "$link" != "0" ] || { info "Đã hủy."; return 1; }
+            case "$link" in
+                http://*|https://*) ;;
+                *) err "Link phải bắt đầu bằng http:// hoặc https://"; return 1 ;;
+            esac
+            upload_vexfile_url "$link" || rc=1
+            [ "$rc" -eq 0 ] && links+=("$LAST_LINK")
+            ;;
+        2)
+            CHOSEN_FILES=()
+            choose_files || { info "Đã hủy."; return 1; }
+            confirm_upload_files "VexFile (qua Pixeldrain)" \
+                "File sẽ có mặt ở cả Pixeldrain và VexFile." || { info "Đã hủy."; return 1; }
+            for f in "${CHOSEN_FILES[@]}"; do
+                if upload_vexfile_file "$f"; then
+                    links+=("$LAST_LINK")
+                else
+                    rc=1
+                fi
+            done
+            ;;
+        ''|0) info "Đã hủy."; return 1 ;;
+        *) err "Lựa chọn không hợp lệ."; return 1 ;;
+    esac
+    if [ "${#links[@]}" -gt 0 ]; then
+        info ""
+        info "${C_BOLD}Link để copy:${C_RESET}"
+        printf '%s\n' "${links[@]}" | awk '!seen[$0]++'
+        copy_link "${links[$((${#links[@]} - 1))]}" || true
+    fi
+    return $rc
+}
+
 # ---------- Cai dat key/token ----------
 # ---------- Download file ----------
 GOFILE_API_BASE="${UPFILE_GOFILE_API_BASE:-https://api.gofile.io}"
 GOFILE_WEB_BASE="${UPFILE_GOFILE_WEB_BASE:-https://gofile.io}"
 DOWNLOAD_UA="Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
 DOWNLOAD_LANG="en-GB"
-
-json_number() {
-    sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$1" | head -n 1
-}
 
 sanitize_filename() {
     local name="$1"
@@ -1316,6 +1490,12 @@ set_gofile_token() {
     set_secret GOFILE_TOKEN "Token Gofile" GOFILE_TOKEN
 }
 
+set_vexfile_key() {
+    info "Lấy API key VexFile trong tài khoản: Account Settings, tab API."
+    info "Trang tài liệu: $VEXFILE_KEY_PAGE (cần đăng nhập)."
+    set_secret VEXFILE_API_KEY "API key VexFile" VEXFILE_API_KEY
+}
+
 set_gofile_folder() {
     local value
     info ""
@@ -1365,6 +1545,7 @@ show_status() {
     fi
     status_line "API key Pixeldrain" "$PIXELDRAIN_API_KEY" "CHƯA CÓ (bắt buộc để upload Pixeldrain)"
     status_line "Token Gofile" "$GOFILE_TOKEN" "chưa có (upload guest)"
+    status_line "API key VexFile" "$VEXFILE_API_KEY" "CHƯA CÓ (bắt buộc để upload VexFile)"
     printf '  %-24s %s\n' "FolderId Gofile" "${GOFILE_FOLDER_ID:-chưa đặt (tao thu muc moi)}"
     printf '  %-24s %s\n' "File config" "$CONFIG_FILE"
     printf '  %-24s %s\n' "Lịch sử link" "$HISTORY_FILE"
@@ -1385,7 +1566,7 @@ check_connection() {
     info ""
     info "Đang kiểm tra kết nối (không upload file nào)..."
     local name url code pair
-    for pair in "Gofile|https://gofile.io" "Pixeldrain|https://pixeldra.in/api"; do
+    for pair in "Gofile|https://gofile.io" "Pixeldrain|https://pixeldra.in/api" "VexFile|https://vexfile.com"; do
         name=${pair%%|*}
         url=${pair#*|}
         code=$(curl -sS -I -m 15 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) || code="000"
@@ -1440,17 +1621,22 @@ ${C_BOLD}Hướng dẫn nhanh${C_RESET}
      upfile pixeldrain file1.apk
      upfile both file1.apk
    Nhiều file Gofile trong một lệnh sẽ chung một thư mục, một link.
-6. Giới hạn dung lượng theo gói tài khoản của từng dịch vụ.
+6. VexFile: menu mục 10, hoặc upfile vexfile LINK / upfile vexfile FILE.
+   API VexFile chỉ nhận link từ xa (VexFile tự tải file về), cần API key
+   trong Account Settings, tab API. File trên máy sẽ được upload lên
+   Pixeldrain trước để lấy link trực tiếp, rồi VexFile tải về từ link đó,
+   nên file có mặt ở cả hai nơi và cần cả hai API key.
+7. Giới hạn dung lượng theo gói tài khoản của từng dịch vụ.
    Script không tự upload lại khi lỗi mạng để tránh trùng file.
-7. Tải file về: menu mục 9, hoặc upfile download LINK
+8. Tải file về: menu mục 9, hoặc upfile download LINK
    (dán link pixeldrain.com/u/..., gofile.io/d/... hoặc link trực tiếp;
    thêm -d THU_MUC để chọn nơi lưu, mặc định là Download/UpfileTermux).
    File tải dở để lại đuôi .part, chạy lại đúng link đó sẽ tải tiếp.
    Riêng link thư mục Gofile cần Node.js: pkg install nodejs -y
-8. Cập nhật script: menu mục 8, hoặc chạy upfile update.
+9. Cập nhật script: menu mục 8, hoặc chạy upfile update.
    Script tự tải bản mới từ GitHub, kiểm tra phiên bản và cú pháp,
    giữ bản cũ dự phòng trong ~/.cache/upfile/ rồi mở lại menu mới.
-9. Config: $CONFIG_FILE (chmod 600)
+10. Config: $CONFIG_FILE (chmod 600)
    Lịch sử: $HISTORY_FILE
 EOF
 }
@@ -1467,12 +1653,14 @@ settings_menu() {
         info "${C_BOLD}=== Cài đặt API key / token ===${C_RESET}"
         status_line "API key Pixeldrain" "$PIXELDRAIN_API_KEY" "CHƯA CÓ"
         status_line "Token Gofile" "$GOFILE_TOKEN" "chưa có (guest)"
+        status_line "API key VexFile" "$VEXFILE_API_KEY" "CHƯA CÓ"
         printf '  %-24s %s\n' "FolderId Gofile" "${GOFILE_FOLDER_ID:-chưa đặt}"
         info ""
         info " 1) Nhập / đổi API key Pixeldrain"
         info " 2) Nhập / đổi token Gofile (tùy chọn)"
         info " 3) Nhập / đổi FolderId Gofile (tùy chọn)"
-        info " 4) Xem trạng thái cấu hình"
+        info " 4) Nhập / đổi API key VexFile"
+        info " 5) Xem trạng thái cấu hình"
         info " 0) Quay lại"
         printf 'Chọn: '
         read -r choice || return 0
@@ -1480,7 +1668,8 @@ settings_menu() {
             1) set_pixeldrain_key ;;
             2) set_gofile_token ;;
             3) set_gofile_folder ;;
-            4) show_status ;;
+            4) set_vexfile_key ;;
+            5) show_status ;;
             0) return 0 ;;
             *) warn "Lựa chọn không hợp lệ." ;;
         esac
@@ -1549,7 +1738,7 @@ show_logo() {
    \___/|_|   |_|   |___|_____|_____|
 LOGO
     printf '%s' "$C_RESET"
-    info "      ^  Upload • Download Gofile • Pixeldrain  v$APP_VERSION"
+    info "      ^  Upload • Download Gofile • Pixeldrain • VexFile  v$APP_VERSION"
     info "         github.com/khahdihdz/up5m"
 }
 
@@ -1769,6 +1958,7 @@ main_menu() {
         info " 7) Hướng dẫn"
         info " 8) Kiểm tra cập nhật"
         info " 9) Tải file về (Gofile / Pixeldrain / link trực tiếp)"
+        info "10) Upload lên VexFile (từ link, hoặc file qua Pixeldrain)"
         info " 0) Thoát"
         printf 'Chọn: '
         read -r choice || return 0
@@ -1782,6 +1972,7 @@ main_menu() {
             7) show_help_text; pause_menu ;;
             8) update_menu; pause_menu ;;
             9) menu_download; pause_menu ;;
+            10) menu_upload_vexfile; pause_menu ;;
             0) info "Tạm biệt anh."; return 0 ;;
             *) warn "Lựa chọn không hợp lệ."; pause_menu ;;
         esac
@@ -1790,13 +1981,15 @@ main_menu() {
 
 usage() {
     cat <<EOF
-$APP_NAME $APP_VERSION - Upload/download file Gofile và Pixeldrain qua API (Termux)
+$APP_NAME $APP_VERSION - Upload/download file Gofile, Pixeldrain và VexFile qua API (Termux)
 
 Dùng:
   $APP_NAME                         Mở menu
   $APP_NAME gofile FILE...          Upload lên Gofile (nhiều file chung một link)
   $APP_NAME pixeldrain FILE...      Upload lên Pixeldrain (cần API key)
   $APP_NAME both FILE...            Upload lên cả hai
+  $APP_NAME vexfile LINK...         VexFile tải file về từ link trực tiếp (cần API key)
+  $APP_NAME vexfile FILE...         Upload file local lên VexFile (qua Pixeldrain)
   $APP_NAME download LINK...        Tải file về (link Pixeldrain/Gofile/trực tiếp)
   $APP_NAME download -d DIR LINK    Tải vào thư mục DIR (mặc định: Download/UpfileTermux)
   $APP_NAME history                 Xem lịch sử link
@@ -1808,6 +2001,7 @@ Dùng:
 Config:  $CONFIG_FILE
 Lịch sử: $HISTORY_FILE
 Lấy API key Pixeldrain: $PIXELDRAIN_KEY_PAGE
+Lấy API key VexFile: Account Settings, tab API ($VEXFILE_KEY_PAGE)
 EOF
 }
 
@@ -1834,6 +2028,21 @@ main() {
             fi
             [ -n "$LAST_LINK" ] && copy_link "$LAST_LINK" || true
             return $rc
+            ;;
+        vexfile)
+            shift
+            if [ "$#" -eq 0 ]; then
+                err "Thiếu link/file. Ví dụ: $APP_NAME vexfile https://example.com/file.zip"
+                err "Hoặc file local: $APP_NAME vexfile ~/storage/downloads/app.apk"
+                return 2
+            fi
+            check_curl || return 1
+            local vex_rc=0 vex_item
+            for vex_item in "$@"; do
+                upload_vexfile "$vex_item" || vex_rc=1
+            done
+            [ -n "$LAST_LINK" ] && copy_link "$LAST_LINK" || true
+            return $vex_rc
             ;;
         download|dl)
             shift

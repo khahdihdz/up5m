@@ -19,11 +19,14 @@ for a in "$@"; do
   prev="$a"
 done
 for a in "$@"; do
-  if [ "$a" = "-K" ]; then cat >> "{stdin_cap}"; fi
+  if [ "$a" = "-K" ] || [ "$a" = "--data-binary" ]; then cat >> "{stdin_cap}"; fi
 done
 has_T=0
 for a in "$@"; do [ "$a" = "-T" ] && has_T=1; done
 case "$url" in
+  *vexfile.com/api/upload/handle)
+    printf '%s' '{{"id":124,"file":"example.zip","url":"https://vexfile.com/download/example124"}}' > "$out"
+    printf '200' ;;
   *api.gofile.io/accounts)
     printf '%s' '{{"status":"ok","data":{{"token":"guest-dl-token-456"}}}}' > "$out"
     printf '200' ;;
@@ -64,7 +67,7 @@ fake.chmod(0o755)
 env = dict(os.environ)
 env.update(HOME=str(home), PATH=f"{bindir}:{env['PATH']}",
            UPFILE_CONFIG_DIR=str(tmp/'config'), UPFILE_DATA_DIR=str(tmp/'data'),
-           UPFILE_CACHE_DIR=str(tmp/'cache'), PIXELDRAIN_API_KEY='fake-pixel-key-999',
+           UPFILE_CACHE_DIR=str(tmp/'cache'), PIXELDRAIN_API_KEY='fake-pixel-key-999', VEXFILE_API_KEY='fake-vex-key-777',
            NO_COLOR='1')
 env.pop('GOFILE_TOKEN', None); env.pop('GOFILE_FOLDER_ID', None)
 
@@ -96,9 +99,9 @@ assert 'b%C3%A0i' in cap, cap  # UTF-8 à encoded
 print('CLI both OK')
 
 # Menu exit + settings/status, key not printed
-r=run([], inp='5\n4\n0\n0\n')
+r=run([], inp='5\n5\n0\n0\n')
 assert r.returncode==0 and 'Trạng thái cấu hình' in r.stdout
-assert 'fake-pixel-key-999' not in r.stdout and 'guest-secret-123' not in r.stdout
+assert 'fake-pixel-key-999' not in r.stdout and 'guest-secret-123' not in r.stdout and 'fake-vex-key-777' not in r.stdout
 print('Menu/settings OK')
 
 # Picker flow (gofile, token now saved from guest)
@@ -178,6 +181,36 @@ print(r.stdout[-1000:])
 assert r.returncode==0 and 'Tải xong' in r.stdout
 assert (home/'storage/downloads/UpfileTermux'/'pixel file.apk').read_bytes()==b'pixel-downloaded!'
 print('Menu download OK')
+
+
+# VexFile upload: remote URL, local file via Pixeldrain, menu 10
+capture.write_text(''); stdin_cap.write_text('')
+r=run(['vexfile','https://example.com/files/example.zip'])
+print(r.stdout); print(r.stderr)
+assert r.returncode==0, r.returncode
+assert 'https://vexfile.com/download/example124' in r.stdout
+cap=capture.read_text(); std=stdin_cap.read_text()
+assert 'vexfile.com/api/upload/handle' in cap, cap
+assert '"token":"fake-vex-key-777"' in std and '"url":"https://example.com/files/example.zip"' in std, std
+assert '"name":"example.zip"' in std, std
+assert 'fake-vex-key-777' not in cap, 'vexfile key leaked into argv'
+print('VexFile URL upload OK')
+
+capture.write_text(''); stdin_cap.write_text('')
+r=run(['vexfile', str(f2)])
+print(r.stdout); print(r.stderr)
+assert r.returncode==0, r.returncode
+std=stdin_cap.read_text()
+assert 'https://pixeldrain.com/api/file/XyZ789?download' in std, std
+assert '"name":"second file.zip"' in std, std
+hist=(tmp/'data/history.tsv').read_text()
+assert 'vexfile' in hist, hist
+print('VexFile local file via Pixeldrain OK')
+
+r=run([], inp='10\n1\nhttps://example.com/menu.zip\n\n0\n')
+print(r.stdout[-800:])
+assert r.returncode==0 and 'https://vexfile.com/download/example124' in r.stdout
+print('Menu VexFile OK')
 
 # Pixeldrain auth error
 r=run(['pixeldrain', str(f1)], extra_env={'MOCK_FAIL':'pixeldrain'})
