@@ -212,6 +212,37 @@ print(r.stdout[-800:])
 assert r.returncode==0 and 'https://vexfile.com/download/example124' in r.stdout
 print('Menu VexFile OK')
 
+
+# Logo + clear screen: pipe has logo, no clear codes; PTY clears old content
+r=run([], inp='7\n\n0\n')
+assert '╔' in r.stdout and 'UPFILE' not in r.stdout.splitlines()[0]
+assert r.stdout.count('Gofile • Pixeldrain • VexFile') >= 2, 'logo should redraw on item screen'
+assert 'Mục 7: Hướng dẫn' in r.stdout
+assert '\x1b[2J' not in r.stdout, 'pipe output must not contain clear codes'
+import pty as _pty, os as _os, select as _sel
+_m,_s=_pty.openpty()
+_pid=_os.fork()
+if _pid==0:
+    _os.setsid(); _os.dup2(_s,0); _os.dup2(_s,1); _os.dup2(_s,2)
+    _env=dict(env); _env['COLUMNS']='80'
+    _os.execve('/bin/bash',['bash',str(script)],_env)
+_os.close(_s)
+_out=b''
+def _drain():
+    global _out
+    while True:
+        _r,_,_=_sel.select([_m],[],[],2)
+        if not _r: break
+        try: _d=_os.read(_m,65536)
+        except OSError: break
+        if not _d: break
+        _out+=_d
+_drain(); _os.write(_m,b'7\n'); _drain(); _os.write(_m,b'\n'); _drain(); _os.write(_m,b'0\n'); _drain()
+_os.waitpid(_pid,0)
+assert b'\x1b[2J' in _out and b'\x1b[3J' in _out, 'PTY menu must clear old content'
+assert 'Mục 7'.encode() in _out
+print('Logo + clear screen OK')
+
 # Pixeldrain auth error
 r=run(['pixeldrain', str(f1)], extra_env={'MOCK_FAIL':'pixeldrain'})
 assert r.returncode==1 and 'authentication_failed' in r.stderr

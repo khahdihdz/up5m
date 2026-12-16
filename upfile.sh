@@ -5,7 +5,7 @@
 # VexFile: POST https://vexfile.com/api/upload/handle (JSON token+url, chi upload tu link tu xa)
 
 APP_NAME="upfile"
-APP_VERSION="1.4.0"
+APP_VERSION="1.4.1"
 
 set -u
 umask 077
@@ -1644,13 +1644,13 @@ EOF
 pause_menu() {
     printf '\nNhấn Enter để về menu...'
     read -r _ || true
+    clear_screen
 }
 
 settings_menu() {
     local choice
     while true; do
-        info ""
-        info "${C_BOLD}=== Cài đặt API key / token ===${C_RESET}"
+        screen_header "Mục 5: Cài đặt API key / token"
         status_line "API key Pixeldrain" "$PIXELDRAIN_API_KEY" "CHƯA CÓ"
         status_line "Token Gofile" "$GOFILE_TOKEN" "chưa có (guest)"
         status_line "API key VexFile" "$VEXFILE_API_KEY" "CHƯA CÓ"
@@ -1728,18 +1728,43 @@ menu_upload() {
     return $rc
 }
 
+# Xoa sach noi dung cu (ke ca cuon trang) khi chuyen man hinh menu.
+# Tat bang UPFILE_NO_CLEAR=1; chay qua pipe/CLI thi khong phat ma xoa.
+clear_screen() {
+    if [ -t 1 ] && [ -z "${UPFILE_NO_CLEAR:-}" ]; then
+        printf '\033[H\033[2J\033[3J'
+    fi
+}
+
 show_logo() {
+    local cols=${COLUMNS:-80}
+    if [ "$cols" -lt 44 ] 2>/dev/null; then
+        printf '%s%s=== UPFILE v%s ===%s\n' "$C_CYAN" "$C_BOLD" "$APP_VERSION" "$C_RESET"
+        info "Gofile • Pixeldrain • VexFile"
+        return 0
+    fi
     printf '%s%s' "$C_CYAN" "$C_BOLD"
     cat <<'LOGO'
-   _   _ ____  _____ ___ _     _____
-  | | | |  _ \|  ___|_ _| |   | ____|
-  | | | | |_) | |_   | || |   |  _|
-  | |_| |  __/|  _|  | || |___| |___
-   \___/|_|   |_|   |___|_____|_____|
+  ╔════════════════════════════════════════╗
+  ║   _   _ ____  _____ ___ _     _____    ║
+  ║  | | | |  _ \|  ___|_ _| |   | ____|   ║
+  ║  | | | | |_) | |_   | || |   |  _|     ║
+  ║  | |_| |  __/|  _|  | || |___| |___    ║
+  ║   \___/|_|   |_|   |___|_____|_____|   ║
 LOGO
-    printf '%s' "$C_RESET"
-    info "      ^  Upload • Download Gofile • Pixeldrain • VexFile  v$APP_VERSION"
+    printf '  ║      Upload • Download • Chia sẻ       ║\n'
+    printf '  ║   Gofile • Pixeldrain • VexFile v%-6s║\n' "$APP_VERSION"
+    printf '  ╚════════════════════════════════════════╝%s\n' "$C_RESET"
     info "         github.com/khahdihdz/up5m"
+}
+
+# Mo mot man hinh thuc thi menu: xoa noi dung cu, logo, tieu de muc.
+screen_header() {
+    clear_screen
+    show_logo
+    info ""
+    info "${C_BOLD}=== $1 ===${C_RESET}"
+    info ""
 }
 
 # ---------- Kiem tra va cap nhat truc tiep ----------
@@ -1941,7 +1966,7 @@ cli_update() {
 main_menu() {
     local choice
     while true; do
-        if [ -t 1 ]; then printf '\033[H\033[2J'; fi
+        clear_screen
         show_logo
         if [ -n "$PIXELDRAIN_API_KEY" ]; then
             info "Pixeldrain: đã có API key | Gofile: $([ -n "$GOFILE_TOKEN" ] && echo 'đã có token' || echo 'guest')"
@@ -1963,18 +1988,18 @@ main_menu() {
         printf 'Chọn: '
         read -r choice || return 0
         case "$choice" in
-            1) menu_upload gofile; pause_menu ;;
-            2) menu_upload pixeldrain; pause_menu ;;
-            3) menu_upload both; pause_menu ;;
-            4) show_history; pause_menu ;;
+            1) screen_header "Mục 1: Upload lên Gofile"; menu_upload gofile; pause_menu ;;
+            2) screen_header "Mục 2: Upload lên Pixeldrain"; menu_upload pixeldrain; pause_menu ;;
+            3) screen_header "Mục 3: Upload lên cả hai"; menu_upload both; pause_menu ;;
+            4) screen_header "Mục 4: Lịch sử link"; show_history; pause_menu ;;
             5) settings_menu ;;
-            6) show_status; check_connection; pause_menu ;;
-            7) show_help_text; pause_menu ;;
-            8) update_menu; pause_menu ;;
-            9) menu_download; pause_menu ;;
-            10) menu_upload_vexfile; pause_menu ;;
-            0) info "Tạm biệt anh."; return 0 ;;
-            *) warn "Lựa chọn không hợp lệ."; pause_menu ;;
+            6) screen_header "Mục 6: Kiểm tra cấu hình và kết nối"; show_status; check_connection; pause_menu ;;
+            7) screen_header "Mục 7: Hướng dẫn"; show_help_text; pause_menu ;;
+            8) screen_header "Mục 8: Kiểm tra cập nhật"; update_menu; pause_menu ;;
+            9) screen_header "Mục 9: Tải file về"; menu_download; pause_menu ;;
+            10) screen_header "Mục 10: Upload lên VexFile"; menu_upload_vexfile; pause_menu ;;
+            0) clear_screen; info "Tạm biệt anh."; return 0 ;;
+            *) screen_header "Lựa chọn không hợp lệ"; warn "Anh chọn số từ 0 đến 10 nhé."; pause_menu ;;
         esac
     done
 }

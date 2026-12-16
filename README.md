@@ -41,6 +41,8 @@ chmod +x upfile.sh
 
 ## Menu
 
+Logo UPFILE hiện ở đầu menu chính và đầu mỗi màn hình thực thi; chọn một mục là màn hình tự xóa nội dung cũ, chỉ hiện mục đang chạy, xong nhấn Enter để xóa và về menu chính. Muốn giữ lại nội dung cũ để cuộn xem thì chạy với `UPFILE_NO_CLEAR=1`.
+
 1. Upload lên Gofile
 2. Upload lên Pixeldrain
 3. Upload lên cả hai
